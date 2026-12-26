@@ -1,0 +1,6 @@
+{
+  "name": "GrailRip",
+  "description": "Pay $1 to rip live TCGplayer-indexed Pokémon cards with 3D holographic flip physics, instant buyback, liquidity-protected fair odds, and automated physical shipping.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
