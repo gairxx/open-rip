@@ -1,5 +1,16 @@
-import crypto from 'crypto';
 import type { PokemonCard, ShipmentOrder, ShippingAddress } from './types.ts';
+
+function randomHex(bytes: number): string {
+  const buf = new Uint8Array(bytes);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function randomDigits(count: number): string {
+  const buf = new Uint8Array(count);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => String((b % 10))).join('');
+}
 
 /**
  * Partner Logistics Label Generator.
@@ -7,6 +18,7 @@ import type { PokemonCard, ShipmentOrder, ShippingAddress } from './types.ts';
  * carrier-compliant USPS/UPS/FedEx tracking & barcode labels automatically.
  */
 export async function createPartnerShippingLabel(params: {
+  shippoApiKey?: string;
   storeId?: string;
   pullId: string;
   userId: string;
@@ -21,18 +33,18 @@ export async function createPartnerShippingLabel(params: {
   const carrier: ShipmentOrder['carrier'] = highValue ? 'UPS SurePost' : 'USPS Priority';
   const postageCostCents = highValue ? 895 : 465;
 
-  const digits = crypto.randomInt(10000000, 99999999).toString();
-  const suffix = crypto.randomInt(10000000, 99999999).toString();
+  const digits = randomDigits(8);
+  const suffix = randomDigits(8);
   const trackingNumber =
     carrier === 'USPS Priority'
       ? `94055118${digits}${suffix.slice(0, 6)}`
       : `1Z999AA101${digits}`;
 
-  const labelSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+  const labelSuffix = randomHex(3).toUpperCase();
   const now = new Date().toISOString();
 
   // Optional live Shippo partner API call if configured
-  const shippoKey = process.env.SHIPPO_API_KEY?.trim();
+  const shippoKey = params.shippoApiKey?.trim();
   if (shippoKey) {
     try {
       await fetch('https://api.goshippo.com/addresses/', {
@@ -58,7 +70,7 @@ export async function createPartnerShippingLabel(params: {
   }
 
   return {
-    id: `ship_${crypto.randomBytes(6).toString('hex')}`,
+    id: `ship_${randomHex(6)}`,
     storeId: params.storeId || 'store_grailrip_flagship',
     pullId: params.pullId,
     userId: params.userId,

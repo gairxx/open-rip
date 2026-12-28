@@ -5,6 +5,11 @@ interface TcgpTokenCache {
   expiresAt: number;
 }
 
+export interface TcgpCredentials {
+  publicKey?: string;
+  privateKey?: string;
+}
+
 export interface TcgGameInfo {
   id: TcgGameId;
   categoryId: number;
@@ -277,9 +282,9 @@ export function classifyRarity(
   };
 }
 
-async function getOfficialTcgplayerToken(): Promise<string | null> {
-  const publicKey = process.env.TCGPLAYER_PUBLIC_KEY?.trim();
-  const privateKey = process.env.TCGPLAYER_PRIVATE_KEY?.trim();
+async function getOfficialTcgplayerToken(creds: TcgpCredentials): Promise<string | null> {
+  const publicKey = creds.publicKey?.trim();
+  const privateKey = creds.privateKey?.trim();
   if (!publicKey || !privateKey) return null;
 
   if (tokenCache && tokenCache.expiresAt > Date.now() + 60_000) {
@@ -309,14 +314,14 @@ async function getOfficialTcgplayerToken(): Promise<string | null> {
   }
 }
 
-export function getTcgplayerIntegrationMode(): 'official_api' | 'live_tcgplayer_mirror' {
-  if (process.env.TCGPLAYER_PUBLIC_KEY?.trim() && process.env.TCGPLAYER_PRIVATE_KEY?.trim()) {
+export function getTcgplayerIntegrationMode(creds: TcgpCredentials): 'official_api' | 'live_tcgplayer_mirror' {
+  if (creds.publicKey?.trim() && creds.privateKey?.trim()) {
     return 'official_api';
   }
   return 'live_tcgplayer_mirror';
 }
 
-export async function listPokemonSets(): Promise<PokemonSet[]> {
+export async function listPokemonSets(creds: TcgpCredentials): Promise<PokemonSet[]> {
   if (setsCache && Date.now() - setsCache.fetchedAt < CACHE_TTL_MS) {
     return setsCache.sets;
   }
@@ -330,7 +335,7 @@ export async function listPokemonSets(): Promise<PokemonSet[]> {
   }
 
   // 1. Official TCGplayer API across all supported game categories
-  const officialToken = await getOfficialTcgplayerToken();
+  const officialToken = await getOfficialTcgplayerToken(creds);
   if (officialToken) {
     try {
       const results = await Promise.allSettled(
@@ -445,12 +450,12 @@ export async function listPokemonSets(): Promise<PokemonSet[]> {
   return FEATURED_SETS.map((s) => ({ ...s, source: 'curated_vault' }));
 }
 
-export async function getCardsForSet(groupId: number): Promise<{
+export async function getCardsForSet(groupId: number, creds: TcgpCredentials): Promise<{
   set: PokemonSet;
   cards: PokemonCard[];
   source: PokemonSet['source'];
 }> {
-  const sets = await listPokemonSets();
+  const sets = await listPokemonSets(creds);
   const set = sets.find((s) => s.groupId === groupId) ?? FEATURED_SETS[2];
 
   const cached = setCardsCache.get(set.groupId);
@@ -459,7 +464,7 @@ export async function getCardsForSet(groupId: number): Promise<{
   }
 
   // 1. Official TCGplayer API if credentials are configured
-  const officialToken = await getOfficialTcgplayerToken();
+  const officialToken = await getOfficialTcgplayerToken(creds);
   if (officialToken) {
     try {
       const [prodRes, priceRes] = await Promise.all([
@@ -554,8 +559,14 @@ export async function getCardsForSet(groupId: number): Promise<{
       );
       if (cards.length >= 6) {
         // Ensure Pokémon Base Set includes the iconic $30,000 1st Ed Shadowless Charizard benchmark
-        if (set.groupId === 604 && !cards.some((c) => c.marketPriceCents >= 3000000)) {
-          cards.unshift(FALLBACK_CARDS_BY_GROUP[604][0]);
+        // without duplicating the product when the mirror already carries it.
+        const grailCard = FALLBACK_CARDS_BY_GROUP[604][0];
+        if (
+          set.groupId === 604 &&
+          !cards.some((c) => c.marketPriceCents >= 3000000) &&
+          !cards.some((c) => c.productId === grailCard.productId)
+        ) {
+          cards.unshift(grailCard);
         }
         setCardsCache.set(set.groupId, {
           cards,
@@ -662,32 +673,37 @@ function normalizeTcgplayerResults(
     });
   }
 
-  // Keep up to 120 well-distributed cards across tiers for crisp browsing and balanced odds
+  // Keep up to 120 well-distributed cards across tiers for crisp browsing and balanced odds.
+  // Deduplicate by productId so card odds and React keys remain unique.
   normalized.sort((a, b) => b.marketPriceCents - a.marketPriceCents);
-  if (normalized.length > 120) {
-    const top = normalized.slice(0, 35);
-    const mid = normalized.slice(35, Math.min(normalized.length, 95));
-    const low = normalized.slice(-30);
-    const dedup = new Map<number, PokemonCard>();
-    for (const c of [...top, ...mid, ...low]) {
-      dedup.set(c.productId, c);
-    }
-    return Array.from(dedup.values());
+  const unique = new Map<number, PokemonCard>();
+  const selected =
+    normalized.length > 120
+      ? [
+          ...normalized.slice(0, 35),
+          ...normalized.slice(35, Math.min(normalized.length, 95)),
+          ...normalized.slice(-30),
+        ]
+      : normalized;
+  for (const c of selected) {
+    unique.set(c.productId, c);
   }
-
-  return normalized;
+  return Array.from(unique.values());
 }
 
 /**
  * Verify live inventory availability & lock procurement pricing on TCGplayer before ordering.
  */
-export async function verifyStockAndPlaceTcgpOrder(card: PokemonCard): Promise<{
+export async function verifyStockAndPlaceTcgpOrder(
+  card: PokemonCard,
+  creds: TcgpCredentials
+): Promise<{
   verified: boolean;
   tcgpOrderId: string;
   wholesaleCostCents: number;
   availableListings: number;
 }> {
-  const officialToken = await getOfficialTcgplayerToken();
+  const officialToken = await getOfficialTcgplayerToken(creds);
   let verifiedPriceCents = card.lowPriceCents || Math.round(card.marketPriceCents * 0.9);
   let listings = card.availableListings || 12;
 
@@ -714,7 +730,9 @@ export async function verifyStockAndPlaceTcgpOrder(card: PokemonCard): Promise<{
     }
   }
 
-  const orderSuffix = Math.floor(100000 + Math.random() * 899999);
+  const suffixBytes = new Uint32Array(1);
+  crypto.getRandomValues(suffixBytes);
+  const orderSuffix = 100000 + (suffixBytes[0] % 900000);
   return {
     verified: card.inStock && listings > 0,
     tcgpOrderId: `TCGP-2026-${orderSuffix}`,

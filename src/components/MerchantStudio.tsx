@@ -29,7 +29,6 @@ import { CreateStoreModal } from './CreateStoreModal';
 type StudioTab = 'overview' | 'builder' | 'liquidity' | 'orders' | 'billing';
 
 interface MerchantStudioProps {
-  token: string;
   user: UserProfile;
   plans: SaaSPlanConfig[];
   accentPresets: AccentPreset[];
@@ -51,7 +50,6 @@ const SHIPMENT_LABELS: Record<string, string> = {
 };
 
 export const MerchantStudio: React.FC<MerchantStudioProps> = ({
-  token,
   user,
   plans,
   accentPresets,
@@ -87,6 +85,18 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
   const [formSets, setFormSets] = useState<number[]>([]);
   const [builderGameFilter, setBuilderGameFilter] = useState<'all' | TcgGameId>('all');
   const [formStatus, setFormStatus] = useState<'live' | 'paused'>('live');
+  const [formHeroBadge, setFormHeroBadge] = useState('');
+  const [formSupportEmail, setFormSupportEmail] = useState('');
+  const [formSeoTitle, setFormSeoTitle] = useState('');
+  const [formSeoDescription, setFormSeoDescription] = useState('');
+  const [formGaId, setFormGaId] = useState('');
+  const [formMetaPixelId, setFormMetaPixelId] = useState('');
+  const [formTiktokPixelId, setFormTiktokPixelId] = useState('');
+  const [formStripePublishableKey, setFormStripePublishableKey] = useState('');
+  const [formStripeSecretKey, setFormStripeSecretKey] = useState('');
+  const [formStripeWebhookSecret, setFormStripeWebhookSecret] = useState('');
+  const [formPages, setFormPages] = useState<Array<{id?: string; slug: string; title: string; body: string; enabled: boolean; sortOrder: number}>>([]);
+  const [formPromoCodes, setFormPromoCodes] = useState<Array<{id?: string; code: string; label: string; discountCents: number; percentOff: number; maxRedemptions: number; active: boolean}>>([]);
 
   // Liquidity form state
   const [liqAction, setLiqAction] = useState<'deposit' | 'withdraw'>('deposit');
@@ -104,7 +114,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         const res = await apiRequest<{ stores: MerchantStore[] }>(
           '/api/merchant/stores',
           {},
-          token
         );
         setStores(res.stores);
         const targetId =
@@ -118,7 +127,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         return '';
       }
     },
-    [selectedStoreId, token]
+    [selectedStoreId]
   );
 
   const loadOverview = useCallback(
@@ -133,7 +142,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         const res = await apiRequest<MerchantStoreOverview>(
           `/api/merchant/stores/${storeId}/overview`,
           {},
-          token
         );
         setOverview(res);
         setFormName(res.store.name);
@@ -153,14 +161,24 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         setFormDomain(res.store.customDomain || '');
         setFormSets(res.store.enabledSetIds);
         setFormStatus(res.store.status);
+        setFormHeroBadge(res.store.heroBadge || '');
+        setFormSupportEmail(res.store.supportEmail || '');
+        setFormSeoTitle(res.store.seoTitle || '');
+        setFormSeoDescription(res.store.seoDescription || '');
+        setFormGaId(res.store.trackingGaId || '');
+        setFormMetaPixelId(res.store.trackingMetaPixelId || '');
+        setFormTiktokPixelId(res.store.trackingTiktokPixelId || '');
+        setFormStripePublishableKey(res.store.stripePublishableKey || '');
+        setFormStripeSecretKey('');
+        setFormStripeWebhookSecret('');
+        setFormPages((res.store.pages || []).map((p: any) => ({ id: p.id, slug: p.slug, title: p.title, body: p.body, enabled: p.enabled !== false, sortOrder: p.sortOrder ?? 0 })));
+        setFormPromoCodes((res.store.promoCodes || []).map((p: any) => ({ id: p.id, code: p.code, label: p.label || '', discountCents: p.discountCents || 0, percentOff: p.percentOff || 0, maxRedemptions: p.maxRedemptions || 0, active: p.active !== false })));
       } catch (err) {
         setMessage({ type: 'error', text: (err as Error).message });
       } finally {
         setLoading(false);
       }
-    },
-    [token]
-  );
+    }, []);
 
   useEffect(() => {
     loadStoresList().then((id) => {
@@ -185,7 +203,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
 
   const handleCopyLink = async () => {
     if (!overview) return;
-    const url = `${window.location.origin}/?store=${overview.store.slug}`;
+    const url = `${window.location.origin}/s/${overview.store.slug}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedSlug(true);
@@ -201,10 +219,10 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
     setSaving(true);
     setMessage(null);
     try {
-      const packPriceCents = Math.max(
-        100,
-        Math.min(5000, Math.round(Number(formPriceDollars || 1) * 100))
-      );
+      const isAffiliate = overview.plan.id === 'free';
+      const packPriceCents = isAffiliate
+        ? overview.store.packPriceCents
+        : Math.max(100, Math.min(5000, Math.round(Number(formPriceDollars || 1) * 100)));
       await apiRequest(
         `/api/merchant/stores/${overview.store.id}`,
         {
@@ -216,13 +234,24 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             accentColor: formAccent,
             packArtworkUrl: formArtwork,
             packPriceCents,
-            targetMaxEvPct: Number(formEvPct || 78),
-            customDomain: formDomain,
+            targetMaxEvPct: isAffiliate ? undefined : Number(formEvPct || 78),
+            customDomain: isAffiliate ? undefined : formDomain,
             enabledSetIds: formSets,
             status: formStatus,
+            heroBadge: formHeroBadge,
+            supportEmail: formSupportEmail,
+            seoTitle: formSeoTitle,
+            seoDescription: formSeoDescription,
+            trackingGaId: formGaId,
+            trackingMetaPixelId: formMetaPixelId,
+            trackingTiktokPixelId: formTiktokPixelId,
+            stripePublishableKey: formStripePublishableKey,
+            stripeSecretKey: formStripeSecretKey || undefined,
+            stripeWebhookSecret: formStripeWebhookSecret || undefined,
+            pages: formPages,
+            promoCodes: formPromoCodes,
           }),
-        },
-        token
+        }
       );
       await loadStoresList(overview.store.id);
       await loadOverview(overview.store.id);
@@ -247,8 +276,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         {
           method: 'POST',
           body: JSON.stringify({ action: liqAction, amountCents }),
-        },
-        token
+        }
       );
       await loadOverview(overview.store.id);
       setMessage({
@@ -270,8 +298,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         {
           method: 'PATCH',
           body: JSON.stringify({ status }),
-        },
-        token
+        }
       );
       await loadOverview(overview.store.id);
       setMessage({ type: 'info', text: `Shipment marked ${SHIPMENT_LABELS[status] || status}.` });
@@ -288,8 +315,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         {
           method: 'POST',
           body: JSON.stringify({ decision }),
-        },
-        token
+        }
       );
       await loadOverview(overview.store.id);
       setMessage({ type: 'info', text: `Customer verification updated to ${decision}.` });
@@ -316,8 +342,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             planTier: plan.id,
             storeName: overview.store.name,
           }),
-        },
-        token
+        }
       );
       if (res.mode === 'free_plan') {
         await apiRequest(
@@ -328,8 +353,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
               planTier: res.plan.id,
               subscriptionSessionId: res.sessionId,
             }),
-          },
-          token
+          }
         );
         setPendingPlanSwitch(null);
         await loadStoresList(overview.store.id);
@@ -337,11 +361,24 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         onStoresChanged();
         setMessage({
           type: 'info',
-          text: `Switched to ${res.plan.name} ($0/mo · ${res.plan.platformFeePct}% commission per rip).`,
+          text: `Switched to ${res.plan.name} ($0/mo · ${res.plan.platformFeePct}% platform fee per rip).`,
         });
         return;
       }
       if (res.mode === 'live_stripe' && res.checkoutUrl) {
+        try {
+          sessionStorage.setItem(
+            'gr_pending_subscription',
+            JSON.stringify({
+              intent: 'change_plan',
+              storeId: overview.store.id,
+              planTier: plan.id,
+              sessionId: res.sessionId,
+            })
+          );
+        } catch {
+          // Non-critical: verification uses the Stripe session ID.
+        }
         window.location.assign(res.checkoutUrl);
         return;
       }
@@ -366,8 +403,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             planTier: pendingPlanSwitch.plan.id,
             subscriptionSessionId: pendingPlanSwitch.sessionId,
           }),
-        },
-        token
+        }
       );
       setPendingPlanSwitch(null);
       await loadStoresList(overview.store.id);
@@ -394,8 +430,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         {
           method: 'POST',
           body: JSON.stringify({ action }),
-        },
-        token
+        }
       );
       await loadStoresList(overview.store.id);
       await loadOverview(overview.store.id);
@@ -605,6 +640,28 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             </div>
           ) : (
             <>
+              {overview.plan.id === 'free' && (
+                <div className="bg-[#141A29] border border-amber-500/40 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold text-amber-300 uppercase tracking-wide">
+                      Hosted Affiliate Storefront · Free Plan
+                    </p>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      GrailRip sets the $1.00 pack price, odds, and funded reserves. You earn 10%
+                      of every rip ($0.10 per pack) and keep full branding of your storefront.
+                      Upgrade to a paid plan to control pack pricing, margins, and liquidity.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('billing')}
+                    className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-slate-950 whitespace-nowrap"
+                  >
+                    Upgrade for control
+                  </button>
+                </div>
+              )}
+
               {/* OVERVIEW TAB */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
@@ -693,7 +750,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       <div className="p-8 text-center text-xs text-slate-400">
                         No rips recorded yet for this storefront. Share{' '}
                         <span className="font-mono text-slate-200">
-                          /?store={overview.store.slug}
+                          /s/{overview.store.slug}
                         </span>{' '}
                         to get started.
                       </div>
@@ -749,7 +806,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       <p className="text-xs text-slate-400">
                         Updates publish immediately to{' '}
                         <span className="font-mono text-slate-300">
-                          /?store={overview.store.slug}
+                          /s/{overview.store.slug}
                         </span>
                       </p>
                     </div>
@@ -794,29 +851,37 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                       <div className="space-y-1.5">
                         <label className="block text-xs font-medium text-slate-300">
-                          Pack Price ($)
+                          Pack Price ($){' '}
+                          {overview.plan.id === 'free' && (
+                            <span className="text-slate-500 font-normal">(platform-set)</span>
+                          )}
                         </label>
                         <input
                           type="number"
                           min="1"
                           max="50"
                           step="0.50"
+                          disabled={overview.plan.id === 'free'}
                           value={formPriceDollars}
                           onChange={(e) => setFormPriceDollars(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 text-sm font-mono text-slate-100 outline-none tabular-nums"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
                         />
                       </div>
                       <div className="space-y-1.5">
                         <label className="block text-xs font-medium text-slate-300">
-                          Max EV Target (%)
+                          Max EV Target (%){' '}
+                          {overview.plan.id === 'free' && (
+                            <span className="text-slate-500 font-normal">(platform-set)</span>
+                          )}
                         </label>
                         <input
                           type="number"
                           min="40"
                           max="92"
+                          disabled={overview.plan.id === 'free'}
                           value={formEvPct}
                           onChange={(e) => setFormEvPct(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 text-sm font-mono text-slate-100 outline-none tabular-nums"
+                          className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
                         />
                       </div>
                       <div className="space-y-1.5">
@@ -962,6 +1027,122 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                               </button>
                             );
                           })}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-5 space-y-4">
+                      <h4 className="font-display font-semibold text-sm text-slate-100">Landing Page & SEO</h4>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Hero Badge</label>
+                          <input value={formHeroBadge} onChange={(e)=>setFormHeroBadge(e.target.value)} placeholder="Verified Packs · Live Market Pricing" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm text-slate-100 outline-none" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Support Email</label>
+                          <input type="email" value={formSupportEmail} onChange={(e)=>setFormSupportEmail(e.target.value)} placeholder="support@yourbrand.com" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm text-slate-100 outline-none" />
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-slate-300">SEO Title</label>
+                        <input value={formSeoTitle} onChange={(e)=>setFormSeoTitle(e.target.value)} placeholder={`${formName || 'Your store'} — Live TCG Pack Rips`} className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm text-slate-100 outline-none" />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-slate-300">SEO Description</label>
+                        <textarea value={formSeoDescription} onChange={(e)=>setFormSeoDescription(e.target.value)} rows={2} className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm text-slate-100 outline-none resize-y" />
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-5 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h4 className="font-display font-semibold text-sm text-slate-100">Custom Pages</h4>
+                          <p className="text-xs text-slate-400">Shown as footer links on your branded storefront (About, FAQ, Shipping, etc.).</p>
+                        </div>
+                        <button type="button" onClick={()=>setFormPages((p)=>[...p,{slug:'new-page',title:'New Page',body:'',enabled:true,sortOrder:p.length}])} className="px-3 py-2 rounded-lg border border-slate-700 text-xs font-medium text-slate-200 hover:border-slate-500">Add Page</button>
+                      </div>
+                      <div className="space-y-3">
+                        {formPages.map((pg, idx) => (
+                          <div key={pg.id || idx} className="p-3 rounded-lg border border-slate-800 bg-[#090C12] space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <input value={pg.title} onChange={(e)=>setFormPages((arr)=>arr.map((x,i)=>i===idx?{...x,title:e.target.value}:x))} placeholder="Title" className="px-3 py-2 rounded bg-[#111622] border border-slate-800 text-xs text-slate-100" />
+                              <input value={pg.slug} onChange={(e)=>setFormPages((arr)=>arr.map((x,i)=>i===idx?{...x,slug:e.target.value}:x))} placeholder="slug" className="px-3 py-2 rounded bg-[#111622] border border-slate-800 text-xs font-mono text-slate-100" />
+                              <div className="flex items-center gap-2 justify-between">
+                                <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={pg.enabled} onChange={(e)=>setFormPages((arr)=>arr.map((x,i)=>i===idx?{...x,enabled:e.target.checked}:x))} /> Enabled</label>
+                                <button type="button" onClick={()=>setFormPages((arr)=>arr.filter((_,i)=>i!==idx))} className="text-xs text-rose-400 hover:text-rose-300">Remove</button>
+                              </div>
+                            </div>
+                            <textarea value={pg.body} onChange={(e)=>setFormPages((arr)=>arr.map((x,i)=>i===idx?{...x,body:e.target.value}:x))} rows={3} placeholder="Page content (plain text)" className="w-full px-3 py-2 rounded bg-[#111622] border border-slate-800 text-xs text-slate-100 resize-y" />
+                          </div>
+                        ))}
+                        {formPages.length === 0 && <p className="text-xs text-slate-500">No custom pages yet.</p>}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-5 space-y-4">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <h4 className="font-display font-semibold text-sm text-slate-100">Promo Codes</h4>
+                          <p className="text-xs text-slate-400">Create codes for discounts/credits (tracked per store). Applied at checkout when enabled.</p>
+                        </div>
+                        <button type="button" onClick={()=>setFormPromoCodes((p)=>[...p,{code:'NEWCODE',label:'',discountCents:0,percentOff:10,maxRedemptions:0,active:true}])} className="px-3 py-2 rounded-lg border border-slate-700 text-xs font-medium text-slate-200 hover:border-slate-500">Add Promo</button>
+                      </div>
+                      <div className="space-y-2">
+                        {formPromoCodes.map((pc, idx) => (
+                          <div key={pc.id || idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 p-3 rounded-lg border border-slate-800 bg-[#090C12]">
+                            <input value={pc.code} onChange={(e)=>setFormPromoCodes((arr)=>arr.map((x,i)=>i===idx?{...x,code:e.target.value.toUpperCase()}:x))} placeholder="CODE" className="px-2.5 py-2 rounded bg-[#111622] border border-slate-800 text-xs font-mono text-slate-100" />
+                            <input value={pc.label} onChange={(e)=>setFormPromoCodes((arr)=>arr.map((x,i)=>i===idx?{...x,label:e.target.value}:x))} placeholder="Label" className="px-2.5 py-2 rounded bg-[#111622] border border-slate-800 text-xs text-slate-100 sm:col-span-2" />
+                            <input type="number" min="0" max="100" value={pc.percentOff} onChange={(e)=>setFormPromoCodes((arr)=>arr.map((x,i)=>i===idx?{...x,percentOff:Number(e.target.value||0)}:x))} placeholder="% off" className="px-2.5 py-2 rounded bg-[#111622] border border-slate-800 text-xs font-mono text-slate-100" />
+                            <input type="number" min="0" value={pc.maxRedemptions} onChange={(e)=>setFormPromoCodes((arr)=>arr.map((x,i)=>i===idx?{...x,maxRedemptions:Number(e.target.value||0)}:x))} placeholder="Max uses (0=∞)" className="px-2.5 py-2 rounded bg-[#111622] border border-slate-800 text-xs font-mono text-slate-100" />
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={pc.active} onChange={(e)=>setFormPromoCodes((arr)=>arr.map((x,i)=>i===idx?{...x,active:e.target.checked}:x))} /> On</label>
+                              <button type="button" onClick={()=>setFormPromoCodes((arr)=>arr.filter((_,i)=>i!==idx))} className="text-xs text-rose-400 hover:text-rose-300">Remove</button>
+                            </div>
+                          </div>
+                        ))}
+                        {formPromoCodes.length === 0 && <p className="text-xs text-slate-500">No promo codes yet.</p>}
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-5 space-y-4">
+                      <div>
+                        <h4 className="font-display font-semibold text-sm text-slate-100">Tracking & Pixels</h4>
+                        <p className="text-xs text-slate-400">Add IDs to load analytics on your storefront landing page.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Google Analytics (GA4) ID</label>
+                          <input value={formGaId} onChange={(e)=>setFormGaId(e.target.value)} placeholder="G-XXXXXXX" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Meta Pixel ID</label>
+                          <input value={formMetaPixelId} onChange={(e)=>setFormMetaPixelId(e.target.value)} placeholder="1234567890" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">TikTok Pixel ID</label>
+                          <input value={formTiktokPixelId} onChange={(e)=>setFormTiktokPixelId(e.target.value)} placeholder="CXXXXXXXX" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="border-t border-slate-800 pt-5 space-y-4">
+                      <div>
+                        <h4 className="font-display font-semibold text-sm text-slate-100">Stripe Credentials (Your Account)</h4>
+                        <p className="text-xs text-slate-400">Store your own Stripe keys for this storefront. Secrets are write-only (leave blank to keep existing). Use a restricted key with Checkout/Payments permissions.</p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Publishable Key</label>
+                          <input value={formStripePublishableKey} onChange={(e)=>setFormStripePublishableKey(e.target.value)} placeholder="pk_live_..." className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="block text-xs font-medium text-slate-300">Webhook Secret {overview.store.hasStripeWebhookSecret ? <span className="text-emerald-400">(set)</span> : <span className="text-slate-500">(not set)</span>}</label>
+                          <input type="password" value={formStripeWebhookSecret} onChange={(e)=>setFormStripeWebhookSecret(e.target.value)} placeholder="whsec_... (leave blank to keep)" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-medium text-slate-300">Secret Key {overview.store.hasStripeSecret ? <span className="text-emerald-400">(set)</span> : <span className="text-slate-500">(not set)</span>}</label>
+                        <input type="password" value={formStripeSecretKey} onChange={(e)=>setFormStripeSecretKey(e.target.value)} placeholder="sk_live_... (leave blank to keep)" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                        <p className="text-[11px] text-slate-500">Keys are stored for this store only and never shown back after save. For production, use your own Stripe account and webhook endpoint.</p>
                       </div>
                     </div>
 
@@ -1254,7 +1435,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       </h3>
                       <p className="text-xs text-slate-400">
                         Status: <span className="capitalize text-slate-200">{overview.store.subscriptionStatus}</span> ·{' '}
-                        Commission: {overview.plan.platformFeePct}% / rip ·{' '}
+                        Platform fee: {overview.plan.platformFeePct}% / rip ·{' '}
                         {overview.plan.monthlyPriceCents === 0
                           ? 'No monthly billing'
                           : `Next renewal ${new Date(overview.store.currentPeriodEnd).toLocaleDateString()}`}
@@ -1328,7 +1509,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                               </span>
                             </div>
                             <p className="text-xs text-slate-400">
-                              {p.platformFeePct}% commission · Up to {p.maxSetsPerStore} sets ·{' '}
+                              {p.platformFeePct}% platform fee · Up to {p.maxSetsPerStore} sets ·{' '}
                               {p.maxStores} {p.maxStores === 1 ? 'store' : 'stores'}
                             </p>
                           </div>
@@ -1403,7 +1584,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
       <CreateStoreModal
         isOpen={createOpen}
         onClose={() => setCreateOpen(false)}
-        token={token}
         plans={plans}
         accentPresets={accentPresets}
         packArtworkPresets={packArtworkPresets}
@@ -1416,7 +1596,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
           setActiveTab('overview');
           setMessage({
             type: 'info',
-            text: `${newStore.name} is now live at /?store=${newStore.slug}`,
+            text: `${newStore.name} is now live at /s/${newStore.slug}`,
           });
         }}
       />

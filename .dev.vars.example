@@ -1,0 +1,13 @@
+# Local development secrets for `npm run dev` (cf / Vite Cloudflare plugin).
+# Copy to .dev.vars (gitignored). Never commit real secrets.
+DEV_MODE=true
+SESSION_SECRET=replace-with-at-least-32-random-characters
+APP_URL=http://localhost:5173
+
+# Optional integrations. Leave blank for local preview flows.
+ADMIN_PASSCODE=
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+TCGPLAYER_PUBLIC_KEY=
+TCGPLAYER_PRIVATE_KEY=
+SHIPPO_API_KEY=

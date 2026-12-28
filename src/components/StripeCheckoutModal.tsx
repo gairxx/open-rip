@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CreditCard, Lock, ShieldCheck, X } from 'lucide-react';
 import { apiRequest, formatUsd } from '../lib/api';
 import type { UserProfile } from '../types/app';
@@ -6,7 +6,6 @@ import type { UserProfile } from '../types/app';
 interface StripeCheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
-  token: string;
   purpose: 'deposit' | 'single_rip';
   groupId?: number;
   setName?: string;
@@ -23,7 +22,6 @@ const DEPOSIT_PRESETS = [1000, 2500, 5000, 10000];
 export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
   isOpen,
   onClose,
-  token,
   purpose,
   groupId,
   setName,
@@ -41,6 +39,17 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
     sessionId: string;
     amountCents: number;
   } | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    closeButtonRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -55,21 +64,25 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
         sessionId: string;
         checkoutUrl?: string;
         amountCents: number;
-      }>(
-        '/api/stripe/checkout',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            purpose,
-            amountCents,
-            groupId,
-            storeSlug,
-          }),
-        },
-        token
-      );
+      }>('/api/stripe/checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          purpose,
+          amountCents,
+          groupId,
+          storeSlug,
+        }),
+      });
 
       if (res.mode === 'live_stripe' && res.checkoutUrl) {
+        try {
+          sessionStorage.setItem(
+            'gr_pending_checkout',
+            JSON.stringify({ purpose, groupId, storeSlug, sessionId: res.sessionId })
+          );
+        } catch {
+          // Non-critical: return handling falls back to server session metadata.
+        }
         window.location.assign(res.checkoutUrl);
         return;
       }
@@ -95,17 +108,10 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
         setPreviewSession(null);
         onClose();
       } else {
-        const res = await apiRequest<{ user: UserProfile }>(
-          '/api/stripe/confirm-deposit',
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              sessionId: previewSession.sessionId,
-              amountCents: previewSession.amountCents,
-            }),
-          },
-          token
-        );
+        const res = await apiRequest<{ user: UserProfile }>('/api/stripe/confirm-deposit', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId: previewSession.sessionId }),
+        });
         onSuccessDeposit?.(res.user);
         setPreviewSession(null);
         onClose();
@@ -118,18 +124,31 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md bg-[#111622] border border-slate-800 rounded-xl shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="w-full max-w-md bg-[#111622] border border-slate-800 rounded-xl shadow-2xl overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="stripe-modal-title"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             <CreditCard className="w-4 h-4 text-rose-400" />
-            <h3 className="font-display font-semibold text-base text-slate-100">
+            <h3 id="stripe-modal-title" className="font-display font-semibold text-base text-slate-100">
               {purpose === 'single_rip'
                 ? `Pay ${formatUsd(packPriceCents)} via Stripe`
                 : 'Deposit Funds via Stripe'}
             </h3>
           </div>
           <button
+            ref={closeButtonRef}
+            type="button"
             onClick={() => {
               setPreviewSession(null);
               onClose();
@@ -190,7 +209,7 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
+                <div role="alert" className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
                   {error}
                 </div>
               )}
@@ -251,7 +270,7 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
+                <div role="alert" className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
                   {error}
                 </div>
               )}

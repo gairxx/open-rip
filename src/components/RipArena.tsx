@@ -39,6 +39,9 @@ interface RipArenaProps {
   packArtworkUrl?: string;
   accentColor?: string;
   storeTagline?: string;
+  heroBadge?: string;
+  supportEmail?: string;
+  customPages?: Array<{ id: string; slug: string; title: string; body: string }>;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -77,6 +80,9 @@ export const RipArena: React.FC<RipArenaProps> = ({
   packArtworkUrl,
   accentColor = '#e11d48',
   storeTagline,
+  heroBadge,
+  supportEmail,
+  customPages,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'hits'>('all');
@@ -194,7 +200,7 @@ export const RipArena: React.FC<RipArenaProps> = ({
         <div className="lg:col-span-6 flex flex-col justify-between bg-[#111622] border border-slate-800/90 rounded-xl p-6 lg:p-8 space-y-6">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>TCGplayer Verified Pricing</span>
+              <span>{heroBadge || 'TCGplayer Verified Pricing'}</span>
               <span aria-hidden="true">·</span>
               <span>{priceLabel} Digital Pack</span>
               <span aria-hidden="true">·</span>
@@ -576,6 +582,26 @@ export const RipArena: React.FC<RipArenaProps> = ({
           </div>
         )}
       </section>
+
+      {customPages && customPages.length > 0 && (
+        <section className="bg-[#111622] border border-slate-800/90 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display font-semibold text-lg text-slate-100">Store Info</h2>
+              <p className="text-xs text-slate-400">Policies and pages from this storefront.</p>
+            </div>
+            {supportEmail && <a className="text-xs text-slate-300 hover:text-white underline" href={`mailto:${supportEmail}`}>Contact: {supportEmail}</a>}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {customPages.map((pg) => (
+              <details key={pg.id || pg.slug} className="rounded-lg border border-slate-800 bg-[#0D111A] px-4 py-3">
+                <summary className="text-sm font-medium text-slate-200 cursor-pointer">{pg.title}</summary>
+                <p className="mt-2 text-xs text-slate-400 whitespace-pre-wrap leading-relaxed">{pg.body}</p>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

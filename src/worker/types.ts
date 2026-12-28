@@ -41,6 +41,8 @@ export interface User {
   kycDocumentLast4?: string;
   kycNotes?: string;
   shippingAddress?: ShippingAddress;
+  stripeConnectAccountId?: string;
+  connectPayoutsEnabled?: boolean;
   createdAt: string;
 }
 
@@ -55,6 +57,34 @@ export interface SubscriptionInvoice {
   periodStart: string;
   periodEnd: string;
   createdAt: string;
+}
+
+export interface StorePage {
+  id: string;
+  storeId: string;
+  slug: string;
+  title: string;
+  body: string;
+  enabled: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PromoCode {
+  id: string;
+  storeId: string;
+  code: string;
+  label: string;
+  discountCents: number;
+  percentOff: number;
+  maxRedemptions: number;
+  redeemedCount: number;
+  active: boolean;
+  startsAt?: string;
+  endsAt?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface RipStore {
@@ -77,6 +107,18 @@ export interface RipStore {
   monthlyHistory: MonthlyMetric[];
   createdAt: string;
   updatedAt: string;
+  stripeSecretKey: string;
+  stripeWebhookSecret: string;
+  stripePublishableKey: string;
+  supportEmail: string;
+  heroBadge: string;
+  seoTitle: string;
+  seoDescription: string;
+  trackingGaId: string;
+  trackingMetaPixelId: string;
+  trackingTiktokPixelId: string;
+  pages: StorePage[];
+  promoCodes: PromoCode[];
 }
 
 export interface PokemonSet {

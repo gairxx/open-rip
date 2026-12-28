@@ -3,7 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { useCallback, useEffect, useState } from 'react';
+import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LegalPage } from './components/LegalPage';
 import { MerchantAuthModal } from './components/MerchantAuthModal';
 import { MerchantStudio } from './components/MerchantStudio';
 import { PlatformLanding } from './components/PlatformLanding';
@@ -11,7 +14,7 @@ import { RipArena } from './components/RipArena';
 import { ShippingLabelModal } from './components/ShippingLabelModal';
 import { StripeCheckoutModal } from './components/StripeCheckoutModal';
 import { VaultAndShipments } from './components/VaultAndShipments';
-import { apiRequest, formatUsd } from './lib/api';
+import { apiRequest, formatUsd, isAbortError } from './lib/api';
 import type {
   AccentPreset,
   PackArtworkPreset,
@@ -29,26 +32,96 @@ import type {
   WithdrawalRequest,
 } from './types/app';
 
-type AppView = 'platform' | 'studio' | 'storefront';
+type AppView = 'platform' | 'studio' | 'storefront' | 'admin' | 'terms' | 'privacy' | 'contact';
 type StoreTab = 'arena' | 'vault' | 'shipments';
 
+interface SessionResponse {
+  collector:
+    | {
+        user: UserProfile;
+        pulls: PullRecord[];
+        shipments: ShipmentOrder[];
+        withdrawals: WithdrawalRequest[];
+        role: UserProfile['role'];
+      }
+    | null;
+  merchant: {
+    role: UserProfile['role'];
+    email: string;
+    user: UserProfile | null;
+  } | null;
+}
+
 function parseUrlState(): { view: AppView; storeSlug: string } {
+  const path = window.location.pathname;
   const params = new URLSearchParams(window.location.search);
-  const storeSlug = (params.get('store') || '').trim().toLowerCase();
-  if (storeSlug) {
-    return { view: 'storefront', storeSlug };
+  const storeMatch = path.match(/^\/s\/([a-z0-9-]+)\/?$/i);
+  if (storeMatch) {
+    return { view: 'storefront', storeSlug: storeMatch[1].toLowerCase() };
   }
-  if (params.get('view') === 'studio') {
+  if (path === '/studio' || params.get('view') === 'studio') {
     return { view: 'studio', storeSlug: '' };
+  }
+  if (path === '/admin' || params.get('view') === 'admin') {
+    return { view: 'admin', storeSlug: '' };
+  }
+  if (path === '/terms') return { view: 'terms', storeSlug: '' };
+  if (path === '/privacy') return { view: 'privacy', storeSlug: '' };
+  if (path === '/contact') return { view: 'contact', storeSlug: '' };
+  const legacySlug = (params.get('store') || '').trim().toLowerCase();
+  if (legacySlug) {
+    return { view: 'storefront', storeSlug: legacySlug };
+  }
+  const metaSlug = (
+    document.querySelector('meta[name="grailrip-store-slug"]')?.getAttribute('content') || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (metaSlug && /^[a-z0-9-]+$/.test(metaSlug)) {
+    return { view: 'storefront', storeSlug: metaSlug };
   }
   return { view: 'platform', storeSlug: '' };
 }
 
-export default function App() {
+function readSessionStorage<T>(key: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    sessionStorage.removeItem(key);
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function stripReturnParams(): void {
+  const params = new URLSearchParams(window.location.search);
+  let changed = false;
+  for (const key of [
+    'stripe_session_id',
+    'stripe_canceled',
+    'subscription_session_id',
+    'connect',
+    'view',
+    'store',
+  ]) {
+    if (params.has(key)) {
+      params.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    const qs = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${qs ? `?${qs}` : ''}`);
+  }
+}
+
+function AppShell() {
   const initialUrl = parseUrlState();
   const [appView, setAppView] = useState<AppView>(initialUrl.view);
   const [activeStoreSlug, setActiveStoreSlug] = useState<string>(initialUrl.storeSlug);
   const [storeTab, setStoreTab] = useState<StoreTab>('arena');
+  const [sessionReady, setSessionReady] = useState(false);
 
   // SaaS platform metadata
   const [plans, setPlans] = useState<SaaSPlanConfig[]>([]);
@@ -57,15 +130,13 @@ export default function App() {
   const [publicStores, setPublicStores] = useState<PublicStoreSummary[]>([]);
   const [allSets, setAllSets] = useState<PokemonSet[]>([]);
 
-  // Merchant Studio auth (in-memory Bearer token only)
-  const [merchantToken, setMerchantToken] = useState<string | null>(null);
+  // Merchant Studio auth restored from HttpOnly cookie session
   const [merchantUser, setMerchantUser] = useState<UserProfile | null>(null);
   const [merchantAuthOpen, setMerchantAuthOpen] = useState(false);
   const [pendingCreatePlan, setPendingCreatePlan] = useState<PlanTier | null>(null);
 
   // Active Storefront state
   const [activeStore, setActiveStore] = useState<PublicStoreSummary | null>(null);
-  const [collectorToken, setCollectorToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [pulls, setPulls] = useState<PullRecord[]>([]);
   const [shipments, setShipments] = useState<ShipmentOrder[]>([]);
@@ -92,15 +163,24 @@ export default function App() {
   const [stripePurpose, setStripePurpose] = useState<'deposit' | 'single_rip'>('deposit');
   const [inspectedLabel, setInspectedLabel] = useState<ShipmentOrder | null>(null);
   const [banner, setBanner] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
+  const [devMode, setDevMode] = useState<boolean>(false);
   const [testCreditsEnabled, setTestCreditsEnabled] = useState<boolean>(false);
 
   const navigateUrl = useCallback((view: AppView, storeSlug = '') => {
     const nextUrl =
       view === 'storefront' && storeSlug
-        ? `/?store=${encodeURIComponent(storeSlug)}`
+        ? `/s/${encodeURIComponent(storeSlug)}`
         : view === 'studio'
-          ? '/?view=studio'
-          : '/';
+          ? '/studio'
+          : view === 'admin'
+            ? '/admin'
+            : view === 'terms'
+              ? '/terms'
+              : view === 'privacy'
+                ? '/privacy'
+                : view === 'contact'
+                  ? '/contact'
+                  : '/';
     if (window.location.pathname + window.location.search !== nextUrl) {
       window.history.pushState({}, '', nextUrl);
     }
@@ -110,117 +190,320 @@ export default function App() {
     window.scrollTo({ top: 0 });
   }, []);
 
-  const refreshPlatformDirectory = useCallback(async () => {
+  const refreshPlatformDirectory = useCallback(async (signal?: AbortSignal) => {
     try {
       const [plansRes, storesRes, setsRes] = await Promise.all([
         apiRequest<{
           plans: SaaSPlanConfig[];
           accentPresets: AccentPreset[];
           packArtworkPresets: PackArtworkPreset[];
-        }>('/api/plans'),
-        apiRequest<{ stores: PublicStoreSummary[] }>('/api/stores'),
-        apiRequest<{ sets: PokemonSet[] }>('/api/sets'),
+        }>('/api/plans', { signal }),
+        apiRequest<{ stores: PublicStoreSummary[] }>('/api/stores', { signal }),
+        apiRequest<{ sets: PokemonSet[] }>('/api/sets', { signal }),
       ]);
       setPlans(plansRes.plans);
       setAccentPresets(plansRes.accentPresets);
       setPackArtworkPresets(plansRes.packArtworkPresets);
       setPublicStores(storesRes.stores);
       setAllSets(setsRes.sets);
-    } catch {
-      // Quiet fallback
+    } catch (err) {
+      if (!isAbortError(err)) {
+        setBanner({ type: 'error', message: `Unable to load catalog: ${(err as Error).message}` });
+      }
     }
   }, []);
 
-  const refreshRecentPulls = useCallback(async (slug?: string) => {
+  const refreshRecentPulls = useCallback(async (slug?: string, signal?: AbortSignal) => {
     try {
       const target = slug ? `?storeSlug=${encodeURIComponent(slug)}` : '';
-      const res = await apiRequest<{ pulls: PublicPullHighlight[] }>(`/api/recent-pulls${target}`);
+      const res = await apiRequest<{ pulls: PublicPullHighlight[] }>(
+        `/api/recent-pulls${target}`,
+        { signal }
+      );
       setRecentPulls(res.pulls || []);
-    } catch {
-      // Non-critical feed failure
+    } catch (err) {
+      if (!isAbortError(err)) {
+        // Non-critical feed failure
+      }
     }
   }, []);
 
-  const loadSetCatalog = useCallback(async (groupId: number, slug?: string) => {
-    setLoadingSet(true);
-    try {
-      const qs = slug ? `?storeSlug=${encodeURIComponent(slug)}` : '';
-      const data = await apiRequest<{
-        set: PokemonSet;
-        cards: PokemonCard[];
-        cardOdds: Record<number, number>;
-        odds: TierOddsSummary[];
-      }>(`/api/sets/${groupId}/cards${qs}`);
-      setCards(data.cards);
-      setCardOdds(data.cardOdds || {});
-      setOdds(data.odds);
-    } catch (err) {
-      setBanner({ type: 'error', message: (err as Error).message });
-    } finally {
-      setLoadingSet(false);
-    }
-  }, []);
+  const loadSetCatalog = useCallback(
+    async (groupId: number, slug?: string, signal?: AbortSignal) => {
+      setLoadingSet(true);
+      try {
+        const qs = slug ? `?storeSlug=${encodeURIComponent(slug)}` : '';
+        const data = await apiRequest<{
+          set: PokemonSet;
+          cards: PokemonCard[];
+          cardOdds: Record<number, number>;
+          odds: TierOddsSummary[];
+        }>(`/api/sets/${groupId}/cards${qs}`, { signal });
+        setCards(data.cards);
+        setCardOdds(data.cardOdds || {});
+        setOdds(data.odds);
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setBanner({ type: 'error', message: (err as Error).message });
+        }
+      } finally {
+        if (!signal?.aborted) setLoadingSet(false);
+      }
+    },
+    []
+  );
 
   const loadStorefront = useCallback(
-    async (slug: string) => {
+    async (slug: string, signal?: AbortSignal) => {
       setActivePull(null);
       setStoreTab('arena');
       setLoadingSet(true);
       try {
         const res = await apiRequest<{ store: PublicStoreSummary; sets: PokemonSet[] }>(
-          `/api/stores/${encodeURIComponent(slug)}`
+          `/api/stores/${encodeURIComponent(slug)}`,
+          { signal }
         );
         setActiveStore(res.store);
         setSets(res.sets);
-        refreshRecentPulls(res.store.slug);
+        refreshRecentPulls(res.store.slug, signal);
         if (res.sets.length > 0) {
           const initialId =
             res.sets.find((s) => s.groupId === 23237)?.groupId ?? res.sets[0].groupId;
           setSelectedGroupId(initialId);
-          await loadSetCatalog(initialId, res.store.slug);
+          await loadSetCatalog(initialId, res.store.slug, signal);
         }
       } catch (err) {
-        setBanner({ type: 'error', message: (err as Error).message });
-        setLoadingSet(false);
+        if (!isAbortError(err)) {
+          setBanner({ type: 'error', message: (err as Error).message });
+          setLoadingSet(false);
+        }
       }
     },
     [loadSetCatalog, refreshRecentPulls]
   );
 
-  const refreshProfile = useCallback(async (token: string) => {
+  const refreshProfile = useCallback(async (signal?: AbortSignal) => {
     const data = await apiRequest<{
-      user: UserProfile;
-      pulls: PullRecord[];
-      shipments: ShipmentOrder[];
-      withdrawals: WithdrawalRequest[];
-    }>('/api/me', {}, token);
-    setUser(data.user);
-    setPulls(data.pulls);
-    setShipments(data.shipments);
-    setWithdrawals(data.withdrawals);
+      role?: UserProfile['role'];
+      user?: UserProfile;
+      pulls?: PullRecord[];
+      shipments?: ShipmentOrder[];
+      withdrawals?: WithdrawalRequest[];
+    }>('/api/me', { signal });
+    if (data.role === 'admin') return;
+    if (data.user) setUser(data.user);
+    setPulls(data.pulls || []);
+    setShipments(data.shipments || []);
+    setWithdrawals(data.withdrawals || []);
   }, []);
 
-  useEffect(() => {
-    apiRequest<{ testCreditsEnabled?: boolean }>('/api/health')
-      .then((h) => setTestCreditsEnabled(Boolean(h.testCreditsEnabled)))
-      .catch(() => setTestCreditsEnabled(false));
+  /** Complete any Stripe Checkout redirect after the cookie session is restored. */
+  const handleStripeReturn = useCallback(
+    async (session: SessionResponse, signal?: AbortSignal) => {
+      const params = new URLSearchParams(window.location.search);
+      const stripeSessionId = params.get('stripe_session_id');
+      const subscriptionSessionId = params.get('subscription_session_id');
+      const canceled = params.get('stripe_canceled');
+      const connectReturned = params.get('connect') === 'returned';
+      if (!stripeSessionId && !subscriptionSessionId && !canceled && !connectReturned) return;
 
-    refreshPlatformDirectory();
+      stripReturnParams();
+      if (canceled) {
+        setBanner({ type: 'info', message: 'Checkout canceled. No charge was made.' });
+        return;
+      }
+      if (connectReturned) {
+        setBanner({ type: 'info', message: 'Stripe Connect onboarding complete.' });
+        return;
+      }
+
+      if (stripeSessionId) {
+        const pending = readSessionStorage<{
+          purpose: 'deposit' | 'single_rip';
+          groupId?: number;
+          storeSlug?: string;
+        }>('gr_pending_checkout');
+        if (!session.collector) {
+          setBanner({
+            type: 'error',
+            message: 'Sign in as the collector who started checkout to complete this payment.',
+          });
+          return;
+        }
+        try {
+          if (pending?.purpose === 'single_rip') {
+            const res = await apiRequest<{ pull: PullRecord; user: UserProfile }>(
+              '/api/rip',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  groupId: pending.groupId || selectedGroupId,
+                  storeSlug: pending.storeSlug,
+                  paymentSource: 'stripe',
+                  stripeSessionId,
+                }),
+                signal,
+              }
+            );
+            setUser(res.user);
+            setActivePull(res.pull);
+            setPulls((prev) => [res.pull, ...prev]);
+            if (pending.storeSlug) navigateUrl('storefront', pending.storeSlug);
+            setBanner({ type: 'info', message: 'Payment verified — your pack is ready to reveal.' });
+          } else {
+            const res = await apiRequest<{ user: UserProfile }>(
+              '/api/stripe/confirm-deposit',
+              {
+                method: 'POST',
+                body: JSON.stringify({ sessionId: stripeSessionId }),
+                signal,
+              }
+            );
+            setUser(res.user);
+            if (pending?.storeSlug) navigateUrl('storefront', pending.storeSlug);
+            setBanner({
+              type: 'info',
+              message: `Wallet credited. Current balance: ${formatUsd(res.user.balanceCents)}.`,
+            });
+          }
+        } catch (err) {
+          if (!isAbortError(err)) {
+            setBanner({ type: 'error', message: (err as Error).message });
+          }
+        }
+      }
+
+      if (subscriptionSessionId) {
+        const pending = readSessionStorage<{
+          intent: 'create_store' | 'change_plan';
+          planTier: PlanTier;
+          storeId?: string;
+          storePayload?: Record<string, unknown>;
+        }>('gr_pending_subscription');
+        if (!session.merchant) {
+          setBanner({
+            type: 'error',
+            message: 'Sign in to Merchant Studio to complete your subscription.',
+          });
+          return;
+        }
+        try {
+          await apiRequest('/api/merchant/subscription-session', {
+            method: 'POST',
+            body: JSON.stringify({
+              sessionId: subscriptionSessionId,
+              planTier: pending?.planTier || 'starter',
+              userId: session.merchant.user?.id,
+            }),
+            signal,
+          });
+          if (pending?.intent === 'create_store' && pending.storePayload) {
+            const created = await apiRequest<{ store: { slug: string } }>(
+              '/api/merchant/stores',
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  ...pending.storePayload,
+                  subscriptionSessionId,
+                }),
+                signal,
+              }
+            );
+            setMerchantUser(session.merchant.user);
+            navigateUrl('storefront', created.store.slug);
+          } else if (pending?.intent === 'change_plan' && pending.storeId) {
+            await apiRequest(`/api/merchant/stores/${pending.storeId}/plan`, {
+              method: 'POST',
+              body: JSON.stringify({
+                planTier: pending.planTier,
+                subscriptionSessionId,
+              }),
+              signal,
+            });
+            navigateUrl('studio');
+          } else {
+            navigateUrl('studio');
+          }
+          setBanner({ type: 'info', message: 'Subscription confirmed and activated.' });
+        } catch (err) {
+          if (!isAbortError(err)) {
+            setBanner({ type: 'error', message: (err as Error).message });
+          }
+        }
+      }
+    },
+    [navigateUrl, selectedGroupId]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+
+    apiRequest<{ devMode?: boolean; testCreditsEnabled?: boolean }>('/api/health', { signal })
+      .then((h) => {
+        setDevMode(Boolean(h.devMode));
+        setTestCreditsEnabled(Boolean(h.testCreditsEnabled));
+      })
+      .catch(() => {
+        setDevMode(false);
+        setTestCreditsEnabled(false);
+      });
+
+    refreshPlatformDirectory(signal);
+
+    (async () => {
+      try {
+        const session = await apiRequest<SessionResponse>('/api/auth/session', { signal });
+        if (session.collector) {
+          setUser(session.collector.user);
+          setPulls(session.collector.pulls || []);
+          setShipments(session.collector.shipments || []);
+          setWithdrawals(session.collector.withdrawals || []);
+        }
+        if (session.merchant) {
+          setMerchantUser(
+            session.merchant.user || {
+              id: 'admin',
+              email: session.merchant.email,
+              displayName: 'Operator',
+              role: 'admin',
+              balanceCents: 0,
+              kycStatus: 'verified',
+              createdAt: '',
+            }
+          );
+        }
+        await handleStripeReturn(session, signal);
+      } catch (err) {
+        if (!isAbortError(err)) {
+          setBanner({ type: 'error', message: `Could not restore session: ${(err as Error).message}` });
+        }
+      } finally {
+        if (!signal.aborted) setSessionReady(true);
+      }
+    })();
 
     const onPopState = () => {
       const next = parseUrlState();
       setAppView(next.view);
       setActiveStoreSlug(next.storeSlug);
+      setBanner(null);
     };
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, [refreshPlatformDirectory]);
+    return () => {
+      controller.abort();
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [handleStripeReturn, refreshPlatformDirectory]);
 
   useEffect(() => {
+    if (!sessionReady) return;
+    const controller = new AbortController();
     if (appView === 'storefront' && activeStoreSlug) {
-      loadStorefront(activeStoreSlug);
+      loadStorefront(activeStoreSlug, controller.signal);
     }
-  }, [appView, activeStoreSlug, loadStorefront]);
+    return () => controller.abort();
+  }, [appView, activeStoreSlug, loadStorefront, sessionReady]);
 
   const handleOpenStorefront = (slug: string) => {
     navigateUrl('storefront', slug);
@@ -228,7 +511,7 @@ export default function App() {
 
   const handleStartStore = (planTier?: PlanTier) => {
     if (planTier) setPendingCreatePlan(planTier);
-    if (merchantToken && merchantUser) {
+    if (merchantUser) {
       navigateUrl('studio');
     } else {
       setMerchantAuthOpen(true);
@@ -236,8 +519,8 @@ export default function App() {
   };
 
   const handleOpenStudio = () => {
-    if (merchantToken && merchantUser) {
-      navigateUrl('studio');
+    if (merchantUser) {
+      navigateUrl(merchantUser.role === 'admin' ? 'admin' : 'studio');
     } else {
       setMerchantAuthOpen(true);
     }
@@ -249,18 +532,30 @@ export default function App() {
     loadSetCatalog(groupId, activeStore?.slug);
   };
 
-  const handleAuthenticated = async (token: string, loggedUser: UserProfile) => {
-    setCollectorToken(token);
+  const handleAuthenticated = async (loggedUser: UserProfile) => {
     setUser(loggedUser);
     setBanner(null);
-    await refreshProfile(token);
+    await refreshProfile();
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await apiRequest('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setUser(null);
+      setMerchantUser(null);
+      setPulls([]);
+      setShipments([]);
+      setWithdrawals([]);
+      navigateUrl('platform');
+    }
   };
 
   const executeRip = async (
     paymentSource: 'wallet' | 'stripe',
     stripeSessionId?: string
   ): Promise<PullRecord | null> => {
-    if (!collectorToken) {
+    if (!user) {
       setAuthModalTab('auth');
       setAuthModalOpen(true);
       return null;
@@ -272,19 +567,15 @@ export default function App() {
       const res = await apiRequest<{
         pull: PullRecord;
         user: UserProfile;
-      }>(
-        '/api/rip',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            groupId: selectedGroupId,
-            storeSlug: activeStore?.slug,
-            paymentSource,
-            stripeSessionId,
-          }),
-        },
-        collectorToken
-      );
+      }>('/api/rip', {
+        method: 'POST',
+        body: JSON.stringify({
+          groupId: selectedGroupId,
+          storeSlug: activeStore?.slug,
+          paymentSource,
+          stripeSessionId,
+        }),
+      });
 
       setUser(res.user);
       setActivePull(res.pull);
@@ -299,14 +590,13 @@ export default function App() {
   };
 
   const handleSellPull = async (pullId: string) => {
-    if (!collectorToken) return;
+    if (!user) return;
     setResolvingAction(true);
     setBanner(null);
     try {
       const res = await apiRequest<{ pull: PullRecord; user: UserProfile }>(
         `/api/pulls/${pullId}/sell`,
-        { method: 'POST' },
-        collectorToken
+        { method: 'POST' }
       );
       setUser(res.user);
       setPulls((prev) => prev.map((p) => (p.id === pullId ? res.pull : p)));
@@ -324,13 +614,12 @@ export default function App() {
   };
 
   const handleKeepInVault = async (pullId: string) => {
-    if (!collectorToken) return;
+    if (!user) return;
     setResolvingAction(true);
     try {
       const res = await apiRequest<{ pull: PullRecord }>(
         `/api/pulls/${pullId}/vault`,
-        { method: 'POST' },
-        collectorToken
+        { method: 'POST' }
       );
       setPulls((prev) => prev.map((p) => (p.id === pullId ? res.pull : p)));
       if (activePull?.id === pullId) setActivePull(null);
@@ -346,7 +635,7 @@ export default function App() {
   };
 
   const handleShipPull = async (pullId: string) => {
-    if (!collectorToken || !user) return;
+    if (!user) return;
     if (user.kycStatus !== 'verified') {
       setAuthModalTab('kyc');
       setAuthModalOpen(true);
@@ -364,7 +653,7 @@ export default function App() {
         pull: PullRecord;
         shipment: ShipmentOrder;
         user: UserProfile;
-      }>(`/api/pulls/${pullId}/ship`, { method: 'POST' }, collectorToken);
+      }>(`/api/pulls/${pullId}/ship`, { method: 'POST' });
 
       setUser(res.user);
       setPulls((prev) => prev.map((p) => (p.id === pullId ? res.pull : p)));
@@ -384,14 +673,13 @@ export default function App() {
   };
 
   const handleWithdraw = async (amountCents: number, destinationLabel: string) => {
-    if (!collectorToken) return;
+    if (!user) return;
     const res = await apiRequest<{ withdrawal: WithdrawalRequest; user: UserProfile }>(
       '/api/withdrawals',
       {
         method: 'POST',
         body: JSON.stringify({ amountCents, destinationLabel }),
-      },
-      collectorToken
+      }
     );
     setUser(res.user);
     setWithdrawals((prev) => [res.withdrawal, ...prev]);
@@ -399,33 +687,28 @@ export default function App() {
   };
 
   const handleSaveAddress = async (address: ShippingAddress) => {
-    if (!collectorToken) return;
-    const res = await apiRequest<{ user: UserProfile }>(
-      '/api/me/address',
-      {
-        method: 'PUT',
-        body: JSON.stringify(address),
-      },
-      collectorToken
-    );
+    if (!user) return;
+    const res = await apiRequest<{ user: UserProfile }>('/api/me/address', {
+      method: 'PUT',
+      body: JSON.stringify(address),
+    });
     setUser(res.user);
   };
 
   const handleMintTestCredit = async (amountCents: number) => {
-    if (!collectorToken) return;
+    if (!user || !devMode) return;
     const res = await apiRequest<{ user: UserProfile; creditedCents: number }>(
       '/api/debug/test-credit',
       {
         method: 'POST',
         body: JSON.stringify({ amountCents }),
-      },
-      collectorToken
+      }
     );
     setUser(res.user);
     loadSetCatalog(selectedGroupId, activeStore?.slug);
     setBanner({
       type: 'info',
-      message: `Added ${formatUsd(res.creditedCents)} test credit. Balance: ${formatUsd(res.user.balanceCents)}.`,
+      message: `Added ${formatUsd(res.creditedCents)} DEV test credit. Balance: ${formatUsd(res.user.balanceCents)}.`,
     });
   };
 
@@ -436,25 +719,106 @@ export default function App() {
     }, 60);
   };
 
+  if (!sessionReady) {
+    return (
+      <div className="min-h-screen bg-[#090C12] text-slate-100 flex items-center justify-center">
+        <p role="status" className="text-sm text-slate-400">
+          Loading your session…
+        </p>
+      </div>
+    );
+  }
+
+  if (appView === 'terms' || appView === 'privacy' || appView === 'contact') {
+    return <LegalPage kind={appView} onBack={() => navigateUrl('platform')} />;
+  }
+
+  // VIEW: Operator Admin Console
+  if (appView === 'admin') {
+    return (
+      <>
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-rose-600 focus:text-white focus:rounded"
+        >
+          Skip to content
+        </a>
+        <main id="main-content" className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => navigateUrl('platform')}
+              className="text-xs text-slate-400 hover:text-slate-100"
+            >
+              ← Back to GrailRip
+            </button>
+            {merchantUser?.role === 'admin' && (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="text-xs text-slate-400 hover:text-slate-100"
+              >
+                Sign out
+              </button>
+            )}
+          </div>
+          <AdminDashboard
+            adminAuthenticated={merchantUser?.role === 'admin'}
+            onAdminAuthenticated={async () => {
+              const session = await apiRequest<SessionResponse>('/api/auth/session');
+              setMerchantUser(
+                session.merchant?.user || {
+                  id: 'admin',
+                  email: session.merchant?.email || 'admin@grailrip.io',
+                  displayName: 'Operator',
+                  role: 'admin',
+                  balanceCents: 0,
+                  kycStatus: 'verified',
+                  createdAt: '',
+                }
+              );
+            }}
+            onAdminLogout={() => setMerchantUser(null)}
+            onInspectLabel={setInspectedLabel}
+            onSolvencyChanged={refreshPlatformDirectory}
+            testCreditsEnabled={testCreditsEnabled}
+          />
+        </main>
+        <ShippingLabelModal
+          shipment={inspectedLabel}
+          onClose={() => setInspectedLabel(null)}
+        />
+      </>
+    );
+  }
+
   // VIEW 1: SaaS Platform Marketing Home
   if (appView === 'platform') {
     return (
       <>
-        <PlatformLanding
-          plans={plans}
-          stores={publicStores}
-          merchantSignedIn={Boolean(merchantToken && merchantUser)}
-          onStartStore={handleStartStore}
-          onOpenStudio={handleOpenStudio}
-          onOpenStorefront={handleOpenStorefront}
-        />
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-rose-600 focus:text-white focus:rounded"
+        >
+          Skip to content
+        </a>
+        <div id="main-content">
+          <PlatformLanding
+            plans={plans}
+            stores={publicStores}
+            merchantSignedIn={Boolean(merchantUser)}
+            onStartStore={handleStartStore}
+            onOpenStudio={handleOpenStudio}
+            onOpenStorefront={handleOpenStorefront}
+          />
+        </div>
         <MerchantAuthModal
           isOpen={merchantAuthOpen}
+          devMode={devMode}
           onClose={() => setMerchantAuthOpen(false)}
-          onAuthenticated={(token, mUser) => {
-            setMerchantToken(token);
+          onAuthenticated={(mUser) => {
             setMerchantUser(mUser);
-            navigateUrl('studio');
+            navigateUrl(mUser.role === 'admin' ? 'admin' : 'studio');
           }}
         />
       </>
@@ -463,7 +827,7 @@ export default function App() {
 
   // VIEW 2: Merchant Studio Dashboard
   if (appView === 'studio') {
-    if (!merchantToken || !merchantUser) {
+    if (!merchantUser) {
       return (
         <>
           <PlatformLanding
@@ -476,11 +840,9 @@ export default function App() {
           />
           <MerchantAuthModal
             isOpen={true}
+            devMode={devMode}
             onClose={() => navigateUrl('platform')}
-            onAuthenticated={(token, mUser) => {
-              setMerchantToken(token);
-              setMerchantUser(mUser);
-            }}
+            onAuthenticated={(mUser) => setMerchantUser(mUser)}
           />
         </>
       );
@@ -488,7 +850,6 @@ export default function App() {
 
     return (
       <MerchantStudio
-        token={merchantToken}
         user={merchantUser}
         plans={plans}
         accentPresets={accentPresets}
@@ -498,11 +859,7 @@ export default function App() {
         onClearAutoCreate={() => setPendingCreatePlan(null)}
         onOpenStorefront={handleOpenStorefront}
         onBackToPlatform={() => navigateUrl('platform')}
-        onSignOut={() => {
-          setMerchantToken(null);
-          setMerchantUser(null);
-          navigateUrl('platform');
-        }}
+        onSignOut={handleSignOut}
         onStoresChanged={refreshPlatformDirectory}
       />
     );
@@ -515,9 +872,16 @@ export default function App() {
   const selectedSetName = sets.find((s) => s.groupId === selectedGroupId)?.name;
 
   return (
-    <div className="min-h-screen bg-[#090C12] text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-[#0d0a12] text-[#faf5ff] flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-rose-600 focus:text-white focus:rounded"
+      >
+        Skip to content
+      </a>
+
       {/* Public Consumer 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-40 bg-[#090C12]/90 backdrop-blur-md border-b border-slate-800/80">
+      <header className="sticky top-0 z-40 bg-[#0d0a12]/90 backdrop-blur-md border-b border-white/10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
@@ -527,9 +891,10 @@ export default function App() {
             {storeName}
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
+          <nav aria-label="Storefront sections" className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-400">
             <button
               type="button"
+              aria-current={storeTab === 'arena' ? 'page' : undefined}
               onClick={() => setStoreTab('arena')}
               style={storeTab === 'arena' ? { borderBottomColor: storeAccent } : undefined}
               className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
@@ -542,6 +907,7 @@ export default function App() {
             </button>
             <button
               type="button"
+              aria-current={storeTab === 'vault' ? 'page' : undefined}
               onClick={() => setStoreTab('vault')}
               style={storeTab === 'vault' ? { borderBottomColor: storeAccent } : undefined}
               className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
@@ -554,6 +920,7 @@ export default function App() {
             </button>
             <button
               type="button"
+              aria-current={storeTab === 'shipments' ? 'page' : undefined}
               onClick={() => setStoreTab('shipments')}
               style={storeTab === 'shipments' ? { borderBottomColor: storeAccent } : undefined}
               className={`py-1 whitespace-nowrap shrink-0 transition-colors border-b-2 ${
@@ -617,6 +984,7 @@ export default function App() {
             <button
               key={key}
               type="button"
+              aria-current={storeTab === key ? 'page' : undefined}
               onClick={() => setStoreTab(key)}
               className={`px-2 py-1 rounded whitespace-nowrap ${
                 storeTab === key ? 'text-white bg-slate-800' : 'text-slate-400'
@@ -636,25 +1004,27 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
-        {banner && (
-          <div
-            className={`flex items-center justify-between gap-4 px-4 py-3 rounded-lg border text-xs ${
-              banner.type === 'error'
-                ? 'bg-rose-950/60 border-rose-800/80 text-rose-200'
-                : 'bg-emerald-950/50 border-emerald-800/70 text-emerald-200'
-            }`}
-          >
-            <span>{banner.message}</span>
-            <button
-              type="button"
-              onClick={() => setBanner(null)}
-              className="text-slate-400 hover:text-white font-medium shrink-0"
+      <main id="main-content" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-6">
+        <div role="status" aria-live="polite">
+          {banner && (
+            <div
+              className={`flex items-center justify-between gap-4 px-4 py-3 rounded-lg border text-xs ${
+                banner.type === 'error'
+                  ? 'bg-rose-950/60 border-rose-800/80 text-rose-200'
+                  : 'bg-emerald-950/50 border-emerald-800/70 text-emerald-200'
+              }`}
             >
-              Dismiss
-            </button>
-          </div>
-        )}
+              <span>{banner.message}</span>
+              <button
+                type="button"
+                onClick={() => setBanner(null)}
+                className="text-slate-400 hover:text-white font-medium shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+        </div>
 
         {storeTab === 'arena' && (
           <RipArena
@@ -690,6 +1060,9 @@ export default function App() {
             packArtworkUrl={activeStore?.packArtworkUrl}
             accentColor={storeAccent}
             storeTagline={activeStore?.tagline}
+            heroBadge={activeStore?.heroBadge}
+            supportEmail={activeStore?.supportEmail}
+            customPages={(activeStore?.pages || []).map((p:any)=>({id:p.id, slug:p.slug, title:p.title, body:p.body}))}
           />
         )}
 
@@ -730,6 +1103,27 @@ export default function App() {
             <span>Insured Physical Delivery</span>
             <button
               type="button"
+              onClick={() => navigateUrl('terms')}
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
+              Terms
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateUrl('privacy')}
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
+              Privacy
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateUrl('contact')}
+              className="text-slate-400 hover:text-slate-200 transition-colors"
+            >
+              Support
+            </button>
+            <button
+              type="button"
               onClick={() => navigateUrl('platform')}
               className="text-slate-400 hover:text-slate-200 transition-colors"
             >
@@ -738,13 +1132,7 @@ export default function App() {
             {user && (
               <button
                 type="button"
-                onClick={() => {
-                  setCollectorToken(null);
-                  setUser(null);
-                  setPulls([]);
-                  setShipments([]);
-                  setWithdrawals([]);
-                }}
+                onClick={handleSignOut}
                 className="text-slate-400 hover:text-slate-200"
               >
                 Sign Out ({user.displayName})
@@ -758,18 +1146,17 @@ export default function App() {
       <AuthModal
         isOpen={authModalOpen}
         initialTab={authModalTab}
+        devMode={devMode}
         onClose={() => setAuthModalOpen(false)}
-        token={collectorToken}
         user={user}
         onAuthenticated={handleAuthenticated}
         onUserUpdated={(updated) => setUser(updated)}
       />
 
-      {collectorToken && (
+      {user && (
         <StripeCheckoutModal
           isOpen={stripeModalOpen}
           onClose={() => setStripeModalOpen(false)}
-          token={collectorToken}
           purpose={stripePurpose}
           groupId={selectedGroupId}
           setName={selectedSetName}
@@ -796,5 +1183,13 @@ export default function App() {
         onClose={() => setInspectedLabel(null)}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppShell />
+    </ErrorBoundary>
   );
 }

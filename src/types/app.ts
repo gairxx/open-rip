@@ -1,4 +1,4 @@
-export type UserRole = 'collector' | 'admin';
+export type UserRole = 'collector' | 'merchant' | 'admin';
 export type KycStatus = 'unverified' | 'pending' | 'verified' | 'rejected';
 export type CardRarityTier = 'common' | 'uncommon' | 'holo' | 'ultra' | 'secret' | 'grail';
 export type TcgGameId = 'pokemon' | 'one-piece' | 'magic' | 'yugioh' | 'lorcana';
@@ -240,6 +240,14 @@ export interface PackArtworkPreset {
   url: string;
 }
 
+export interface PublicStorePage {
+  id: string;
+  slug: string;
+  title: string;
+  body: string;
+  sortOrder: number;
+}
+
 export interface PublicStoreSummary {
   id: string;
   slug: string;
@@ -253,6 +261,36 @@ export interface PublicStoreSummary {
   status: 'live' | 'paused';
   totalRips: number;
   createdAt: string;
+  supportEmail?: string;
+  heroBadge?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  trackingGaId?: string;
+  trackingMetaPixelId?: string;
+  trackingTiktokPixelId?: string;
+  pages?: PublicStorePage[];
+}
+
+export interface MerchantPromoCode {
+  id: string;
+  code: string;
+  label: string;
+  discountCents: number;
+  percentOff: number;
+  maxRedemptions: number;
+  redeemedCount: number;
+  active: boolean;
+  startsAt?: string;
+  endsAt?: string;
+}
+
+export interface MerchantStorePage {
+  id: string;
+  slug: string;
+  title: string;
+  body: string;
+  enabled: boolean;
+  sortOrder: number;
 }
 
 export interface MerchantStore {
@@ -274,6 +312,18 @@ export interface MerchantStore {
   monthlyHistory: MonthlyMetric[];
   createdAt: string;
   updatedAt: string;
+  stripePublishableKey?: string;
+  hasStripeSecret?: boolean;
+  hasStripeWebhookSecret?: boolean;
+  supportEmail?: string;
+  heroBadge?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  trackingGaId?: string;
+  trackingMetaPixelId?: string;
+  trackingTiktokPixelId?: string;
+  pages?: MerchantStorePage[];
+  promoCodes?: MerchantPromoCode[];
   solvency?: SolvencyMetrics;
   liquidity?: {
     treasuryReserveCents: number;

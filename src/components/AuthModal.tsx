@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ShieldCheck, UserCheck, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { ShippingAddress, UserProfile } from '../types/app';
@@ -7,9 +7,9 @@ interface AuthModalProps {
   isOpen: boolean;
   initialTab?: 'auth' | 'kyc';
   onClose: () => void;
-  token: string | null;
+  devMode: boolean;
   user: UserProfile | null;
-  onAuthenticated: (token: string, user: UserProfile) => void;
+  onAuthenticated: (user: UserProfile) => void;
   onUserUpdated: (user: UserProfile) => void;
 }
 
@@ -17,11 +17,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   initialTab = 'auth',
   onClose,
-  token,
+  devMode,
   user,
   onAuthenticated,
   onUserUpdated,
 }) => {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    closeButtonRef.current?.focus();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -46,7 +57,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   if (!isOpen) return null;
 
-  const showKyc = Boolean(token && user && initialTab === 'kyc');
+  const showKyc = Boolean(user && initialTab === 'kyc');
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,11 +65,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError(null);
     try {
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
-      const res = await apiRequest<{ token: string; user: UserProfile }>(endpoint, {
+      const res = await apiRequest<{ user: UserProfile }>(endpoint, {
         method: 'POST',
         body: JSON.stringify({ email, password, displayName }),
       });
-      onAuthenticated(res.token, res.user);
+      if (res.user.role !== 'collector') {
+        throw new Error('This account is a merchant account. Please sign in to Merchant Studio.');
+      }
+      onAuthenticated(res.user);
       onClose();
     } catch (err) {
       setError((err as Error).message);
@@ -71,11 +85,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ token: string; user: UserProfile }>(
+      const res = await apiRequest<{ user: UserProfile }>(
         '/api/auth/demo-collector',
         { method: 'POST' }
       );
-      onAuthenticated(res.token, res.user);
+      onAuthenticated(res.user);
       onClose();
     } catch (err) {
       setError((err as Error).message);
@@ -86,22 +100,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const handleKycSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!token) return;
+    if (!user) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await apiRequest<{ user: UserProfile }>(
-        '/api/kyc/submit',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            documentType: docType,
-            documentLast4: docLast4,
-            shippingAddress: address,
-          }),
-        },
-        token
-      );
+      const res = await apiRequest<{ user: UserProfile }>('/api/kyc/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          documentType: docType,
+          documentLast4: docLast4,
+          shippingAddress: address,
+        }),
+      });
       onUserUpdated(res.user);
       onClose();
     } catch (err) {
@@ -112,8 +122,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md bg-[#111622] border border-slate-800 rounded-xl shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className="w-full max-w-md bg-[#111622] border border-slate-800 rounded-xl shadow-2xl overflow-hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="auth-modal-title"
+      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             {showKyc ? (
@@ -121,7 +142,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ) : (
               <ShieldCheck className="w-4 h-4 text-rose-400" />
             )}
-            <h3 className="font-display font-semibold text-base text-slate-100">
+            <h3 id="auth-modal-title" className="font-display font-semibold text-base text-slate-100">
               {showKyc
                 ? 'Identity & Shipping Verification'
                 : mode === 'login'
@@ -130,6 +151,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </h3>
           </div>
           <button
+            ref={closeButtonRef}
+            type="button"
             onClick={onClose}
             className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg transition-colors"
             aria-label="Close modal"
@@ -209,16 +232,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <input
                     type="password"
                     required
-                    minLength={6}
+                    minLength={8}
+                    autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder="Minimum 8 characters"
                     className="w-full px-3.5 py-2.5 bg-[#0B0E14] border border-slate-800 focus:border-rose-500 rounded-lg text-sm text-slate-100 outline-none"
                   />
                 </div>
 
                 {error && (
-                  <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
+                  <div role="alert" className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
                     {error}
                   </div>
                 )}
@@ -236,16 +260,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
               </form>
 
-              <div className="pt-4 border-t border-slate-800 space-y-2">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={handleDemoCollector}
-                  className="w-full py-2.5 px-4 rounded-lg border border-slate-700 hover:border-slate-600 bg-[#0B0E14] text-slate-200 text-xs font-medium transition-colors"
-                >
-                  Quick Start: Use Verified Collector Account ($15.00 Demo Balance)
-                </button>
-              </div>
+              {devMode && (
+                <div className="pt-4 border-t border-slate-800 space-y-2">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={handleDemoCollector}
+                    className="w-full py-2.5 px-4 rounded-lg border border-slate-700 hover:border-slate-600 bg-[#0B0E14] text-slate-200 text-xs font-medium transition-colors"
+                  >
+                    DEV: Use Verified Collector Account ($15.00 Demo Balance)
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <form onSubmit={handleKycSubmit} className="space-y-3.5">
@@ -349,7 +375,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               {error && (
-                <div className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
+                <div role="alert" className="p-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-xs text-rose-200">
                   {error}
                 </div>
               )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   DollarSign,
@@ -15,8 +15,8 @@ import { apiRequest, formatUsd } from '../lib/api';
 import type { AdminOverview, MonthlyMetric, ShipmentOrder } from '../types/app';
 
 interface AdminDashboardProps {
-  adminToken: string | null;
-  onAdminAuthenticated: (token: string) => void;
+  adminAuthenticated: boolean;
+  onAdminAuthenticated: () => void;
   onAdminLogout: () => void;
   onInspectLabel: (shipment: ShipmentOrder) => void;
   onSolvencyChanged: () => void;
@@ -24,7 +24,7 @@ interface AdminDashboardProps {
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
-  adminToken,
+  adminAuthenticated,
   onAdminAuthenticated,
   onAdminLogout,
   onInspectLabel,
@@ -33,6 +33,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [adminConfigured, setAdminConfigured] = useState<boolean | null>(null);
   const [envOverride, setEnvOverride] = useState(false);
+  const [claimEnabled, setClaimEnabled] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
@@ -49,19 +50,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [updatingLiquidity, setUpdatingLiquidity] = useState(false);
 
   useEffect(() => {
-    if (adminToken) return;
-    apiRequest<{ configured: boolean; envOverride: boolean }>('/api/auth/admin-status')
+    if (adminAuthenticated) return;
+    apiRequest<{ configured: boolean; envOverride: boolean; claimEnabled: boolean }>(
+      '/api/auth/admin-status'
+    )
       .then((res) => {
         setAdminConfigured(res.configured);
         setEnvOverride(res.envOverride);
+        setClaimEnabled(res.claimEnabled);
       })
       .catch(() => setAdminConfigured(true));
-  }, [adminToken]);
+  }, [adminAuthenticated]);
 
-  const loadOverview = async (token: string) => {
+  const loadOverview = useCallback(async () => {
     setLoadingOverview(true);
     try {
-      const data = await apiRequest<AdminOverview>('/api/admin/overview', {}, token);
+      const data = await apiRequest<AdminOverview>('/api/admin/overview');
       setOverview(data);
     } catch (err) {
       setAuthError((err as Error).message);
@@ -69,26 +73,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setLoadingOverview(false);
     }
-  };
+  }, [onAdminLogout]);
 
   useEffect(() => {
-    if (adminToken) {
-      loadOverview(adminToken);
+    if (adminAuthenticated) {
+      loadOverview();
     }
-  }, [adminToken]);
+  }, [adminAuthenticated, loadOverview]);
+
+  const isClaim = adminConfigured === false && claimEnabled;
 
   const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthLoading(true);
     setAuthError(null);
     try {
-      const endpoint = adminConfigured ? '/api/auth/admin-login' : '/api/auth/admin-claim';
-      const res = await apiRequest<{ token: string }>(endpoint, {
+      const endpoint = isClaim ? '/api/auth/admin-claim' : '/api/auth/admin-login';
+      await apiRequest(endpoint, {
         method: 'POST',
         body: JSON.stringify({ password: passwordInput }),
       });
       setPasswordInput('');
-      onAdminAuthenticated(res.token);
+      onAdminAuthenticated();
     } catch (err) {
       setAuthError((err as Error).message);
     } finally {
@@ -97,7 +103,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleLiquidityMutation = async (action: 'deposit' | 'withdraw') => {
-    if (!adminToken) return;
+    if (!adminAuthenticated) return;
     setLiquidityError(null);
     const amountCents = Math.round(Number(liquidityAmountDollars) * 100);
     if (!Number.isFinite(amountCents) || amountCents <= 0) {
@@ -106,15 +112,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     setUpdatingLiquidity(true);
     try {
-      await apiRequest(
-        '/api/admin/liquidity',
-        {
-          method: 'POST',
-          body: JSON.stringify({ action, amountCents }),
-        },
-        adminToken
-      );
-      await loadOverview(adminToken);
+      await apiRequest('/api/admin/liquidity', {
+        method: 'POST',
+        body: JSON.stringify({ action, amountCents }),
+      });
+      await loadOverview();
       onSolvencyChanged();
     } catch (err) {
       setLiquidityError((err as Error).message);
@@ -124,29 +126,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleKycDecision = async (userId: string, decision: 'verified' | 'rejected') => {
-    if (!adminToken) return;
-    await apiRequest(
-      `/api/admin/kyc/${userId}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ decision }),
-      },
-      adminToken
-    );
-    await loadOverview(adminToken);
+    if (!adminAuthenticated) return;
+    await apiRequest(`/api/admin/kyc/${userId}`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    });
+    await loadOverview();
   };
 
   const handleGrantTestCredit = async (userId: string, amountCents = 2500) => {
-    if (!adminToken) return;
-    await apiRequest(
-      `/api/admin/test-credit/${userId}`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ amountCents }),
-      },
-      adminToken
-    );
-    await loadOverview(adminToken);
+    if (!adminAuthenticated || !testCreditsEnabled) return;
+    await apiRequest(`/api/admin/test-credit/${userId}`, {
+      method: 'POST',
+      body: JSON.stringify({ amountCents }),
+    });
+    await loadOverview();
     onSolvencyChanged();
   };
 
@@ -154,19 +148,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     shipmentId: string,
     status: ShipmentOrder['status']
   ) => {
-    if (!adminToken) return;
-    await apiRequest(
-      `/api/admin/shipments/${shipmentId}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      },
-      adminToken
-    );
-    await loadOverview(adminToken);
+    if (!adminAuthenticated) return;
+    await apiRequest(`/api/admin/shipments/${shipmentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    await loadOverview();
   };
 
-  if (!adminToken) {
+  if (!adminAuthenticated) {
     return (
       <div className="max-w-md mx-auto my-8 bg-[#111622] border border-slate-800 rounded-xl p-6 sm:p-8 space-y-5">
         <div className="flex items-center gap-3">
@@ -175,14 +165,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
           <div>
             <h2 className="font-display font-bold text-lg text-slate-100">
-              {adminConfigured === false ? 'Claim Operator Admin Access' : 'Admin Console Sign In'}
+              {isClaim ? 'Claim Operator Admin Access' : 'Admin Console Sign In'}
             </h2>
             <p className="text-xs text-slate-400">
-              {adminConfigured === false
-                ? 'First-run setup: create the administrator passcode for this vault.'
+              {isClaim
+                ? 'First-run DEV setup: create the administrator passcode for this vault.'
                 : envOverride
                   ? 'Protected by server ADMIN_PASSCODE secret.'
-                  : 'Enter your administrator passcode to manage logistics and solvency.'}
+                  : adminConfigured === false
+                    ? 'Admin access is not configured. Set the ADMIN_PASSCODE server secret.'
+                    : 'Enter your administrator passcode to manage logistics and solvency.'}
             </p>
           </div>
         </div>
@@ -190,12 +182,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <form onSubmit={handleAdminAuth} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1.5">
-              {adminConfigured === false ? 'Choose Admin Passcode (min 8 chars)' : 'Admin Passcode'}
+              {isClaim ? 'Choose Admin Passcode (min 8 chars)' : 'Admin Passcode'}
             </label>
             <input
               type="password"
               required
-              minLength={adminConfigured === false ? 8 : 1}
+              minLength={isClaim ? 8 : 1}
               value={passwordInput}
               onChange={(e) => setPasswordInput(e.target.value)}
               placeholder="••••••••••••"
@@ -216,7 +208,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           >
             {authLoading
               ? 'Verifying...'
-              : adminConfigured === false
+              : isClaim
                 ? 'Initialize Admin Access'
                 : 'Unlock Admin Dashboard'}
           </button>
@@ -485,7 +477,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           textAnchor="middle"
                           fill={isHovered ? '#f8fafc' : '#94a3b8'}
                           fontSize="11"
-                          fontFamily="Plus Jakarta Sans, sans-serif"
+                          fontFamily="Manrope, sans-serif"
                         >
                           {m.label}
                         </text>
@@ -574,7 +566,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           textAnchor="middle"
                           fill="#94a3b8"
                           fontSize="10"
-                          fontFamily="Plus Jakarta Sans, sans-serif"
+                          fontFamily="Manrope, sans-serif"
                         >
                           Accounts
                         </text>

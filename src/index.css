@@ -2,15 +2,21 @@
 
 @layer base {
   :root {
-    --font-display: 'Outfit', system-ui, sans-serif;
-    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-display: 'Unbounded', system-ui, sans-serif;
+    --font-sans: 'Manrope', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --wl-bg: #0d0a12;
+    --wl-surface: #15111d;
+    --wl-surface-2: #1c1626;
+    --wl-violet: #a855f7;
+    --wl-violet-deep: #6b21a8;
+    --wl-border: rgba(255, 255, 255, 0.09);
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #090c12;
-    color: #f1f5f9;
+    background-color: #0d0a12;
+    color: #faf5ff;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -712,6 +718,83 @@
     var(--background-x) var(--background-y);
   background-blend-mode: screen, screen;
   filter: brightness(1.05) contrast(1.85) saturate(1.25);
+}
+
+/* ============================================================================
+   White-label landing visual system (scoped .wl-* classes)
+   ============================================================================ */
+.wl-chrome-text {
+  background: linear-gradient(180deg, #ffffff 0%, #d8d2e4 45%, #8f86a3 56%, #f3eefc 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.wl-violet-text {
+  background: linear-gradient(135deg, #c084fc 0%, #a855f7 45%, #7c3aed 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.wl-glow {
+  background: radial-gradient(60% 60% at 50% 40%, rgba(168, 85, 247, 0.28), transparent 70%);
+}
+
+.wl-surface {
+  background: linear-gradient(180deg, rgba(30, 23, 42, 0.85), rgba(17, 13, 24, 0.9));
+  border: 1px solid var(--wl-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 24px 60px -32px rgba(0, 0, 0, 0.9);
+}
+
+.wl-btn-primary {
+  background: linear-gradient(135deg, #c084fc, #9333ea);
+  box-shadow: 0 0 36px -8px rgba(168, 85, 247, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+}
+
+.wl-btn-primary:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 0 48px -6px rgba(168, 85, 247, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.wl-btn-ghost {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.wl-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.wl-device {
+  background: #0b0810;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 35px 65px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.06),
+    inset 0 0 0 3px #120e19;
+}
+
+.wl-device-pack {
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.wl-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: wlMarquee 32s linear infinite;
+}
+
+@keyframes wlMarquee {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wl-marquee-track { animation: none; }
+  .wl-btn-primary { transition: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

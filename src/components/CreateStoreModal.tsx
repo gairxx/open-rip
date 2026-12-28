@@ -14,7 +14,6 @@ import type {
 interface CreateStoreModalProps {
   isOpen: boolean;
   onClose: () => void;
-  token: string;
   plans: SaaSPlanConfig[];
   accentPresets: AccentPreset[];
   packArtworkPresets: PackArtworkPreset[];
@@ -36,7 +35,6 @@ function slugify(value: string): string {
 export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
   isOpen,
   onClose,
-  token,
   plans,
   accentPresets,
   packArtworkPresets,
@@ -95,35 +93,30 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
   };
 
   const launchStoreWithSession = async (sessionId: string) => {
-    const packPriceCents = Math.max(
-      100,
-      Math.min(5000, Math.round(Number(packPriceDollars || 1) * 100))
-    );
-    const initialReserveCents = Math.max(
-      25000,
-      Math.round(Number(initialReserveDollars || 1000) * 100)
-    );
+    const isAffiliate = planTier === 'free';
+    const packPriceCents = isAffiliate
+      ? 100
+      : Math.max(100, Math.min(5000, Math.round(Number(packPriceDollars || 1) * 100)));
+    const initialReserveCents = isAffiliate
+      ? 100000
+      : Math.max(25000, Math.round(Number(initialReserveDollars || 1000) * 100));
     const maxSets = selectedPlan?.maxSetsPerStore || 2;
 
-    const res = await apiRequest<{ store: MerchantStore }>(
-      '/api/merchant/stores',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          name: name.trim(),
-          slug: slugify(slug || name),
-          tagline: tagline.trim(),
-          planTier,
-          accentColor,
-          packArtworkUrl,
-          packPriceCents,
-          initialReserveCents,
-          enabledSetIds: enabledSetIds.slice(0, maxSets),
-          subscriptionSessionId: sessionId,
-        }),
-      },
-      token
-    );
+    const res = await apiRequest<{ store: MerchantStore }>('/api/merchant/stores', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: name.trim(),
+        slug: slugify(slug || name),
+        tagline: tagline.trim(),
+        planTier,
+        accentColor,
+        packArtworkUrl,
+        packPriceCents,
+        initialReserveCents,
+        enabledSetIds: enabledSetIds.slice(0, maxSets),
+        subscriptionSessionId: sessionId,
+      }),
+    });
 
     setName('');
     setSlug('');
@@ -154,17 +147,13 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
         sessionId: string;
         checkoutUrl?: string;
         plan: SaaSPlanConfig;
-      }>(
-        '/api/merchant/subscription-checkout',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            planTier,
-            storeName: name.trim(),
-          }),
-        },
-        token
-      );
+      }>('/api/merchant/subscription-checkout', {
+        method: 'POST',
+        body: JSON.stringify({
+          planTier,
+          storeName: name.trim(),
+        }),
+      });
 
       if (res.mode === 'free_plan') {
         await launchStoreWithSession(res.sessionId);
@@ -172,6 +161,38 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
       }
 
       if (res.mode === 'live_stripe' && res.checkoutUrl) {
+        const packPriceCents = Math.max(
+          100,
+          Math.min(5000, Math.round(Number(packPriceDollars || 1) * 100))
+        );
+        const initialReserveCents = Math.max(
+          25000,
+          Math.round(Number(initialReserveDollars || 1000) * 100)
+        );
+        try {
+          sessionStorage.setItem(
+            'gr_pending_subscription',
+            JSON.stringify({
+              intent: 'create_store',
+              planTier,
+              sessionId: res.sessionId,
+              storePayload: {
+                name: name.trim(),
+                slug: slugify(slug || name),
+                tagline: tagline.trim(),
+                planTier,
+                accentColor,
+                packArtworkUrl,
+                packPriceCents,
+                initialReserveCents,
+                enabledSetIds: enabledSetIds.slice(0, selectedPlan?.maxSetsPerStore || 2),
+              },
+            })
+          );
+        } catch {
+          setError('Unable to save store setup for after payment. Please try again.');
+          return;
+        }
         window.location.assign(res.checkoutUrl);
         return;
       }
@@ -255,7 +276,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 mt-1">
-                        {p.platformFeePct}% commission · {p.maxSetsPerStore} sets max
+                        {p.platformFeePct}% platform fee · {p.maxSetsPerStore} sets max
                       </p>
                     </button>
                   );
@@ -284,7 +305,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                 <label className="block text-xs font-medium text-slate-300">Store URL Slug</label>
                 <div className="flex items-center rounded-lg bg-[#090C12] border border-slate-800 focus-within:border-rose-500 overflow-hidden">
                   <span className="pl-3 pr-1 text-xs font-mono text-slate-500 whitespace-nowrap">
-                    ?store=
+                    /s/
                   </span>
                   <input
                     type="text"
@@ -312,32 +333,50 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
               />
             </div>
 
+            {planTier === 'free' && (
+              <div className="bg-amber-950/30 border border-amber-500/40 rounded-lg p-3.5 text-xs text-amber-200 leading-relaxed">
+                <strong>Hosted affiliate plan:</strong> GrailRip sets the $1.00 pack price, odds,
+                and funded reserves. You earn 10% of every rip. Upgrade to Starter or higher to
+                control pricing, margins, and liquidity.
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-300">Pack Price (USD)</label>
+                <label className="block text-xs font-medium text-slate-300">
+                  Pack Price (USD){' '}
+                  {planTier === 'free' && (
+                    <span className="text-slate-500 font-normal">(platform-set)</span>
+                  )}
+                </label>
                 <input
                   type="number"
                   min="1"
                   max="50"
                   step="0.50"
-                  value={packPriceDollars}
+                  disabled={planTier === 'free'}
+                  value={planTier === 'free' ? '1.00' : packPriceDollars}
                   onChange={(e) => setPackPriceDollars(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 text-sm font-mono text-slate-100 outline-none tabular-nums"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
                 />
               </div>
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-300">
-                  Starting Reserve Pool (USD)
+                  Starting Reserve Pool (USD){' '}
+                  {planTier === 'free' && (
+                    <span className="text-slate-500 font-normal">(platform-funded)</span>
+                  )}
                 </label>
                 <input
                   type="number"
                   min="250"
                   max="100000"
                   step="50"
-                  value={initialReserveDollars}
+                  disabled={planTier === 'free'}
+                  value={planTier === 'free' ? '1000' : initialReserveDollars}
                   onChange={(e) => setInitialReserveDollars(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 text-sm font-mono text-slate-100 outline-none tabular-nums"
+                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
                 />
               </div>
             </div>
@@ -476,7 +515,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                     ? 'Launching storefront...'
                     : 'Creating checkout...'
                   : selectedPlan?.monthlyPriceCents === 0
-                    ? 'Launch Free Store ($0/mo · 10% fee)'
+                    ? 'Launch Free Affiliate Store ($0/mo · 10% earnings)'
                     : `Continue to Billing (${formatUsd(selectedPlan?.monthlyPriceCents || 4900)}/mo)`}
               </button>
             </div>
@@ -491,7 +530,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span>Storefront</span>
                 <span className="font-medium text-slate-100">
-                  {name} (/?store={slugify(slug || name)})
+                  {name} (/s/{slugify(slug || name)})
                 </span>
               </div>
               <div className="flex items-center justify-between text-xs text-slate-400">

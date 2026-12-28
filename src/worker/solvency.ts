@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import type { CardRarityTier, PokemonCard } from './types.ts';
 
 export interface TierOddsSummary {
@@ -175,7 +174,9 @@ export function drawFairSolvencyCard(
   }
 
   // CSPRNG draw directly over exact per-card probabilities
-  const roll = crypto.randomInt(0, 10_000_000) / 10_000_000;
+  const bytes = new Uint32Array(1);
+  crypto.getRandomValues(bytes);
+  const roll = (bytes[0] >>> 8) / 0x1000000;
   let cumulative = 0;
   let selectedCard = evaluation.eligibleCards[evaluation.eligibleCards.length - 1];
 

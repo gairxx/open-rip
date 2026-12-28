@@ -1,5 +1,10 @@
 import type { PlanTier } from './types.ts';
 
+/** Platform-managed economics for the $0 hosted affiliate tier. */
+export const HOSTED_PACK_PRICE_CENTS = 100;
+export const HOSTED_TARGET_MAX_EV_PCT = 78;
+export const HOSTED_INITIAL_RESERVE_CENTS = 100000;
+
 export interface SaaSPlanConfig {
   id: PlanTier;
   name: string;
@@ -18,19 +23,19 @@ export const SAAS_PLANS: Record<PlanTier, SaaSPlanConfig> = {
   free: {
     id: 'free',
     name: 'Free',
-    audience: 'For testing your brand',
+    audience: 'Hosted affiliate storefront',
     monthlyPriceCents: 0,
-    platformFeePct: 10.0,
+    platformFeePct: 90.0,
     maxStores: 1,
     maxSetsPerStore: 2,
     customDomainEnabled: false,
-    customPackPriceEnabled: true,
+    customPackPriceEnabled: false,
     priorityFulfillment: false,
     features: [
-      '$0 monthly fee to get started',
-      '10% commission per pack rip',
-      '1 live storefront on GrailRip URL',
-      'Up to 2 active TCGplayer sets',
+      '$0 monthly fee — launch in minutes',
+      'You keep 10% of every rip (90% platform fee)',
+      'Platform-managed pricing, odds & reserves',
+      '1 hosted storefront with up to 2 sets',
     ],
   },
   starter: {
@@ -48,7 +53,7 @@ export const SAAS_PLANS: Record<PlanTier, SaaSPlanConfig> = {
       '1 live rip storefront on GrailRip URL',
       'Up to 3 active TCGplayer sets',
       'Automated solvency ceiling guard',
-      'Standard 4% platform fee per rip',
+      'You keep 96% of every rip (4% platform fee)',
     ],
   },
   growth: {
@@ -66,7 +71,7 @@ export const SAAS_PLANS: Record<PlanTier, SaaSPlanConfig> = {
       'Custom domain mapping (shop.yourbrand.com)',
       'Up to 25 active TCGplayer sets',
       'Custom branding, pack art & pricing',
-      'Reduced 2% platform fee per rip',
+      'You keep 98% of every rip (2% platform fee)',
     ],
   },
   scale: {
@@ -84,7 +89,7 @@ export const SAAS_PLANS: Record<PlanTier, SaaSPlanConfig> = {
       'Up to 5 independent storefronts',
       'Unlimited TCGplayer set catalogs',
       'Dedicated EV margin & reserve controls',
-      'Lowest 0.75% platform fee per rip',
+      'You keep 99.25% of every rip (0.75% fee)',
     ],
   },
 };
