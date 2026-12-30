@@ -134,6 +134,10 @@ interface PackRipStageProps {
   onShipPull: (pullId: string) => void;
   onResetStage: () => void;
   onCardRevealed: () => void;
+  freePlayMode?: boolean;
+  onRipFreePlay?: () => Promise<PullRecord | null>;
+  onClaimFreePlayWallet?: (pullId: string) => void;
+  onClaimFreePlayStripe?: (pull: PullRecord) => void;
 }
 
 export const PackRipStage: React.FC<PackRipStageProps> = ({
@@ -158,6 +162,10 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
   onShipPull,
   onResetStage,
   onCardRevealed,
+  freePlayMode = false,
+  onRipFreePlay,
+  onClaimFreePlayWallet,
+  onClaimFreePlayStripe,
 }) => {
   const [phase, setPhase] = useState<PackStagePhase>('sealed');
   const [stagePull, setStagePull] = useState<PullRecord | null>(null);
@@ -401,7 +409,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
     [clearTimers, muted, onCardRevealed, spawnCelebrationBurst]
   );
 
-  // Immediately fire tear physics + auto-charge $1.00 from balance on swipe completion
+  // Immediately fire tear physics + charge (or $0 Free Play rip) on swipe completion
   const executeAutoChargeAndRip = useCallback(async () => {
     if (swipeTriggeredRef.current || ripping || loadingSet) return;
 
@@ -412,7 +420,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
       return;
     }
 
-    if (!canAffordWalletRip) {
+    if (!freePlayMode && !canAffordWalletRip) {
       setTearProgress(0);
       setIsDraggingTear(false);
       onRipWithStripe();
@@ -431,7 +439,8 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
     spawnCelebrationBurst('holo', 0.28, 0.52);
 
     const tearStart = performance.now();
-    const pull = await onRipFromWallet();
+    const pull =
+      freePlayMode && onRipFreePlay ? await onRipFreePlay() : await onRipFromWallet();
 
     if (!pull) {
       // Charge failed (e.g., server error or balance dropped): reset cleanly to fresh sealed pack
@@ -453,10 +462,12 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
   }, [
     canAffordWalletRip,
     clearTimers,
+    freePlayMode,
     launchSpinAndReveal,
     loadingSet,
     muted,
     onOpenAuth,
+    onRipFreePlay,
     onRipFromWallet,
     onRipWithStripe,
     resetToFreshSealed,
@@ -474,7 +485,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
       onOpenAuth('auth');
       return;
     }
-    if (!canAffordWalletRip) {
+    if (!freePlayMode && !canAffordWalletRip) {
       onRipWithStripe();
       return;
     }
@@ -510,6 +521,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
     autoSwiping,
     canAffordWalletRip,
     executeAutoChargeAndRip,
+    freePlayMode,
     loadingSet,
     muted,
     onOpenAuth,
@@ -529,6 +541,17 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
       }
       return;
     }
+
+    // Keep the revealed card's status in sync after an inline claim updates activePull.
+    setStagePull((prev) =>
+      prev &&
+      prev.id === activePull.id &&
+      (prev.status !== activePull.status ||
+        prev.paymentSource !== activePull.paymentSource ||
+        prev.stripePaymentId !== activePull.stripePaymentId)
+        ? activePull
+        : prev
+    );
 
     // If this pull came from an external Stripe checkout rather than the inline swipe, tear & spin straight into it
     if (activePull.id !== handledPullIdRef.current && !chargeInFlight && !swipeTriggeredRef.current) {
@@ -589,7 +612,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
       onOpenAuth('auth');
       return;
     }
-    if (!canAffordWalletRip) {
+    if (!freePlayMode && !canAffordWalletRip) {
       onRipWithStripe();
       return;
     }
@@ -625,7 +648,14 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
   };
 
   const activePackImage = packArtworkUrl || DEFAULT_BOOSTER_PACK_IMG;
-  const priceLabel = formatUsd(packPriceCents);
+  const priceLabel = freePlayMode ? 'FREE' : formatUsd(packPriceCents);
+  const claimPriceCents = stagePull
+    ? (stagePull.claimPriceCents ?? stagePull.card.marketPriceCents)
+    : 0;
+  const isUnclaimedFreePlay = Boolean(stagePull && stagePull.status === 'unclaimed');
+  const isClaimedFreePlay = Boolean(
+    stagePull && stagePull.pullKind === 'free_play' && stagePull.status !== 'unclaimed'
+  );
   const packFoilMaskStyle: React.CSSProperties = {
     WebkitMaskImage: `url(${activePackImage})`,
     WebkitMaskSize: '100% 100%',
@@ -830,15 +860,23 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
               >
                 Sign In to Swipe & Rip ({priceLabel})
               </button>
-            ) : canAffordWalletRip ? (
+            ) : freePlayMode || canAffordWalletRip ? (
               <button
                 type="button"
                 disabled={loadingSet || autoSwiping || ripping}
                 onClick={runQuickSwipe}
-                className="w-full py-3 px-5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-200 text-sm font-semibold transition-colors flex items-center justify-center gap-2"
+                className={`w-full py-3 px-5 rounded-lg text-sm font-semibold transition-colors flex items-center justify-center gap-2 border ${
+                  freePlayMode
+                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50 text-emerald-200'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50 text-amber-200'
+                }`}
               >
                 <ChevronRight className="w-4 h-4 shrink-0" />
-                {autoSwiping ? 'Ripping...' : `Swipe Seal or Tap to Rip (${priceLabel})`}
+                {autoSwiping
+                  ? 'Ripping...'
+                  : freePlayMode
+                    ? 'Swipe Seal or Tap to Rip Free ($0.00)'
+                    : `Swipe Seal or Tap to Rip (${priceLabel})`}
               </button>
             ) : (
               <div className="flex flex-col sm:flex-row gap-2">
@@ -867,9 +905,11 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
             )}
 
             <p className="text-[11px] text-slate-400">
-              {user && canAffordWalletRip
-                ? `Auto-charges ${priceLabel} from balance when ripped · Instant buyback or ship after reveal`
-                : 'Drag right across the seal to rip open a verified card'}
+              {freePlayMode
+                ? 'Free Play · Boosted Odds · Rip for $0. Claim pulled cards to your vault at market value. No buyback.'
+                : user && canAffordWalletRip
+                  ? `Auto-charges ${priceLabel} from balance when ripped · Instant buyback or ship after reveal`
+                  : 'Drag right across the seal to rip open a verified card'}
             </p>
           </div>
         </div>
@@ -917,7 +957,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
           </div>
 
           <p className="font-display font-semibold text-sm text-amber-200">
-            Charging {priceLabel} & ripping pack...
+            {freePlayMode ? 'Ripping Free Play pack ($0.00)...' : `Charging ${priceLabel} & ripping pack...`}
           </p>
         </div>
       )}
@@ -1006,33 +1046,102 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                disabled={resolvingAction}
-                onClick={() => onSellPull(stagePull.id)}
-                className="py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                Buyback ({formatUsd(stagePull.card.marketPriceCents)})
-              </button>
-              <button
-                type="button"
-                disabled={resolvingAction}
-                onClick={() => onKeepInVault(stagePull.id)}
-                className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                Keep in Vault
-              </button>
-              <button
-                type="button"
-                disabled={resolvingAction}
-                onClick={() => onShipPull(stagePull.id)}
-                className="py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                <Package className="w-3.5 h-3.5" />
-                Redeem & Ship
-              </button>
-            </div>
+            {isUnclaimedFreePlay ? (
+              <div className="space-y-2.5 p-3.5 rounded-lg bg-amber-500/10 border border-amber-400/30 text-left">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-amber-200">
+                    Free Play Pull · Yours if Claimed
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-300">
+                    Balance: {formatUsd(user?.balanceCents ?? 0)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed">
+                  Rip cost was $0.00 with boosted showcase odds. Pay the locked market value of{' '}
+                  <strong className="text-emerald-300">{formatUsd(claimPriceCents)}</strong> to claim
+                  this real card to your Vault and ship it home. Free Play cards are not eligible for
+                  buyback.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={
+                      resolvingAction ||
+                      (user?.balanceCents ?? 0) < claimPriceCents ||
+                      !onClaimFreePlayWallet
+                    }
+                    onClick={() => onClaimFreePlayWallet?.(stagePull.id)}
+                    className="py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  >
+                    Claim w/ Wallet ({formatUsd(claimPriceCents)})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      resolvingAction || claimPriceCents < 50 || !onClaimFreePlayStripe
+                    }
+                    onClick={() => onClaimFreePlayStripe?.(stagePull)}
+                    className="py-2.5 px-3 rounded-lg bg-slate-100 hover:bg-white disabled:opacity-45 text-slate-950 text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    {claimPriceCents < 50
+                      ? 'Stripe Min $0.50'
+                      : `Claim w/ Stripe (${formatUsd(claimPriceCents)})`}
+                  </button>
+                </div>
+                {(user?.balanceCents ?? 0) < claimPriceCents && (
+                  <p className="text-[11px] text-amber-300/90">
+                    Wallet balance is below {formatUsd(claimPriceCents)} — pay with Stripe or top up
+                    your wallet from My Vault.
+                  </p>
+                )}
+              </div>
+            ) : isClaimedFreePlay ? (
+              <div className="space-y-2.5">
+                <div className="py-2 px-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-center text-xs font-medium text-emerald-300">
+                  Claimed to your Vault · Paid {formatUsd(claimPriceCents)} · Ready to ship
+                </div>
+                <div className="grid grid-cols-1 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={resolvingAction}
+                    onClick={() => onShipPull(stagePull.id)}
+                    className="py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    Redeem & Ship ({formatUsd(claimPriceCents)} card)
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  disabled={resolvingAction}
+                  onClick={() => onSellPull(stagePull.id)}
+                  className="py-2.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  Buyback ({formatUsd(stagePull.card.marketPriceCents)})
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvingAction}
+                  onClick={() => onKeepInVault(stagePull.id)}
+                  className="py-2.5 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold transition-colors whitespace-nowrap"
+                >
+                  Keep in Vault
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvingAction}
+                  onClick={() => onShipPull(stagePull.id)}
+                  className="py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  Redeem & Ship
+                </button>
+              </div>
+            )}
 
             <button
               type="button"
@@ -1040,7 +1149,7 @@ export const PackRipStage: React.FC<PackRipStageProps> = ({
               className="w-full py-2.5 px-4 rounded-lg border border-slate-800 hover:border-amber-400/50 text-xs font-medium text-slate-200 hover:text-amber-200 transition-colors flex items-center justify-center gap-1.5"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Next Sealed Pack ({priceLabel})
+              {freePlayMode ? 'Next Free Pack ($0.00)' : `Next Sealed Pack (${priceLabel})`}
             </button>
           </div>
         </div>

@@ -28,7 +28,9 @@ adminRoutes.get('/api/admin/overview', async (c) => {
     const totalRips = store.monthlyHistory.reduce((sum, m) => sum + m.ripsCount, 0);
     const totalGrossSalesCents = store.monthlyHistory.reduce((sum, m) => sum + m.grossSalesCents, 0);
     const totalNetProfitCents = store.monthlyHistory.reduce((sum, m) => sum + m.netProfitCents, 0);
-    const rarityCounts = store.pulls.reduce<Record<string, number>>((acc, p) => {
+    const rarityCounts = store.pulls
+      .filter((p) => (p.pullKind || 'paid') === 'paid')
+      .reduce<Record<string, number>>((acc, p) => {
       acc[p.card.rarityTier] = (acc[p.card.rarityTier] || 0) + 1;
       return acc;
     }, {});

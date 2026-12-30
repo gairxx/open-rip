@@ -4,6 +4,24 @@ import type { RipStore, StoreData } from '../types.ts';
 
 export { getAuth };
 
+/** Accepts either a collector or merchant session cookie (for shared wallet/Connect endpoints). */
+export async function requireAnyAuth(
+  c: AppContext,
+  prefer: 'collector' | 'merchant' = 'collector'
+): Promise<AuthContext> {
+  const first = prefer === 'merchant' ? 'merchant' : 'collector';
+  const second = first === 'collector' ? 'merchant' : 'collector';
+  const primary = await getAuth(c.req.raw, c.env.DB, c.get('config'), first);
+  if (primary) {
+    c.set('auth', primary);
+    return primary;
+  }
+  const secondary = await getAuth(c.req.raw, c.env.DB, c.get('config'), second);
+  if (!secondary) throw new AppError(401, 'Authentication required.', 'UNAUTHENTICATED');
+  c.set('auth', secondary);
+  return secondary;
+}
+
 export function requireDevMode(c: AppContext): void {
   if (!c.get('config').devMode) {
     throw new AppError(404, 'Not found.', 'NOT_FOUND');

@@ -6,13 +6,17 @@ import type { UserProfile } from '../types/app';
 interface StripeCheckoutModalProps {
   isOpen: boolean;
   onClose: () => void;
-  purpose: 'deposit' | 'single_rip';
+  purpose: 'deposit' | 'single_rip' | 'free_play_claim';
   groupId?: number;
   setName?: string;
   storeSlug?: string;
   packPriceCents?: number;
+  pullId?: string;
+  claimAmountCents?: number;
+  claimCardName?: string;
   onSuccessDeposit?: (user: UserProfile) => void;
   onCompleteStripeRip?: (stripeSessionId: string) => Promise<void>;
+  onCompleteStripeClaim?: (stripeSessionId: string) => Promise<void>;
   testCreditsEnabled?: boolean;
   onMintTestCredit?: (amountCents: number) => Promise<void>;
 }
@@ -27,8 +31,12 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
   setName,
   storeSlug,
   packPriceCents = 100,
+  pullId,
+  claimAmountCents = 0,
+  claimCardName,
   onSuccessDeposit,
   onCompleteStripeRip,
+  onCompleteStripeClaim,
   testCreditsEnabled,
   onMintTestCredit,
 }) => {
@@ -42,6 +50,12 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    setPreviewSession(null);
+    setError(null);
+    setLoading(false);
+  }, [isOpen, pullId, purpose]);
+
+  useEffect(() => {
     if (!isOpen) return;
     closeButtonRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
@@ -53,7 +67,12 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
 
   if (!isOpen) return null;
 
-  const amountCents = purpose === 'single_rip' ? packPriceCents : selectedCents;
+  const amountCents =
+    purpose === 'single_rip'
+      ? packPriceCents
+      : purpose === 'free_play_claim'
+        ? claimAmountCents
+        : selectedCents;
 
   const handleCreateCheckout = async () => {
     setLoading(true);
@@ -71,6 +90,7 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
           amountCents,
           groupId,
           storeSlug,
+          pullId: purpose === 'free_play_claim' ? pullId : undefined,
         }),
       });
 
@@ -78,7 +98,13 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
         try {
           sessionStorage.setItem(
             'gr_pending_checkout',
-            JSON.stringify({ purpose, groupId, storeSlug, sessionId: res.sessionId })
+            JSON.stringify({
+              purpose,
+              groupId,
+              storeSlug,
+              sessionId: res.sessionId,
+              pullId: purpose === 'free_play_claim' ? pullId : undefined,
+            })
           );
         } catch {
           // Non-critical: return handling falls back to server session metadata.
@@ -105,6 +131,10 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
     try {
       if (purpose === 'single_rip' && onCompleteStripeRip) {
         await onCompleteStripeRip(previewSession.sessionId);
+        setPreviewSession(null);
+        onClose();
+      } else if (purpose === 'free_play_claim' && onCompleteStripeClaim) {
+        await onCompleteStripeClaim(previewSession.sessionId);
         setPreviewSession(null);
         onClose();
       } else {
@@ -143,7 +173,9 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
             <h3 id="stripe-modal-title" className="font-display font-semibold text-base text-slate-100">
               {purpose === 'single_rip'
                 ? `Pay ${formatUsd(packPriceCents)} via Stripe`
-                : 'Deposit Funds via Stripe'}
+                : purpose === 'free_play_claim'
+                  ? `Claim ${claimCardName || 'Free Play Card'}`
+                  : 'Deposit Funds via Stripe'}
             </h3>
           </div>
           <button
@@ -176,6 +208,25 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
                     </span>
                   </div>
                 </div>
+              ) : purpose === 'free_play_claim' ? (
+                <div className="p-4 bg-[#0B0E14] border border-amber-500/30 rounded-lg space-y-2">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-400">Free Play Pull</span>
+                    <span className="font-medium text-slate-100 truncate max-w-[220px]">
+                      {claimCardName || 'Trading Card'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="text-slate-400">Locked Claim Price (Market Value)</span>
+                    <span className="font-mono font-semibold text-emerald-400">
+                      {formatUsd(claimAmountCents)} USD
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                    Pays market value to move this real card into your Vault for physical shipping.
+                    Free Play cards are not eligible for buyback.
+                  </p>
+                </div>
               ) : (
                 <div className="space-y-3">
                   <label className="block text-sm font-medium text-slate-300">
@@ -203,8 +254,9 @@ export const StripeCheckoutModal: React.FC<StripeCheckoutModalProps> = ({
               <div className="flex items-start gap-2.5 text-xs text-slate-400 leading-relaxed">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Transactions are verified server-side via Stripe Checkout. Funds are held in
-                  your segregated collector balance.
+                  {purpose === 'free_play_claim'
+                    ? 'Verified server-side via Stripe Checkout. Once paid, your card is claimed to your Vault and ready to ship.'
+                    : 'Transactions are verified server-side via Stripe Checkout. Funds are held in your segregated collector balance.'}
                 </span>
               </div>
 

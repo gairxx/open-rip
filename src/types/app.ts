@@ -4,11 +4,13 @@ export type CardRarityTier = 'common' | 'uncommon' | 'holo' | 'ultra' | 'secret'
 export type TcgGameId = 'pokemon' | 'one-piece' | 'magic' | 'yugioh' | 'lorcana';
 export type PullStatus =
   | 'pulled'
+  | 'unclaimed'
   | 'vaulted'
   | 'sold_back'
   | 'shipping_requested'
   | 'shipped'
-  | 'delivered';
+  | 'delivered'
+  | 'revoked';
 export type ShipmentStatus = 'label_generated' | 'tcgp_ordered' | 'in_transit' | 'delivered';
 
 export interface ShippingAddress {
@@ -33,6 +35,9 @@ export interface UserProfile {
   kycDocumentLast4?: string;
   kycNotes?: string;
   shippingAddress?: ShippingAddress;
+  clawbackDebtCents?: number;
+  stripeConnectAccountId?: string;
+  connectPayoutsEnabled?: boolean;
   createdAt: string;
 }
 
@@ -90,7 +95,10 @@ export interface PullRecord {
   setName: string;
   card: PokemonCard;
   packCostCents: number;
-  paymentSource: 'wallet' | 'stripe';
+  paymentSource: 'wallet' | 'stripe' | 'free_play';
+  pullKind: 'paid' | 'free_play';
+  claimPriceCents?: number;
+  claimedAt?: string;
   stripePaymentId?: string;
   status: PullStatus;
   maxAffordableAtPullCents: number;
@@ -99,6 +107,14 @@ export interface PullRecord {
   createdAt: string;
   resolvedAt?: string;
   shipmentId?: string;
+}
+
+export interface FreePlayOddsData {
+  cardOdds: Record<number, number>;
+  odds: TierOddsSummary[];
+  expectedValueCents: number;
+  boostExponent: number;
+  eligibleCount: number;
 }
 
 export interface PublicPullHighlight {
@@ -111,6 +127,7 @@ export interface PublicPullHighlight {
   rarityLabel: string;
   rarityTier: CardRarityTier;
   marketPriceCents: number;
+  pullKind?: 'paid' | 'free_play';
   createdAt: string;
 }
 
@@ -142,7 +159,23 @@ export interface WithdrawalRequest {
   destinationLabel: string;
   stripeTransferId: string;
   status: 'processing' | 'completed' | 'failed';
+  failureReason?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface MerchantPayout {
+  id: string;
+  storeId: string;
+  ownerId: string;
+  amountCents: number;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  stripeTransferId: string;
+  idempotencyKey: string;
+  referenceId: string;
+  failureReason: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LedgerEntry {
@@ -172,8 +205,11 @@ export interface SolvencyMetrics {
   pendingWithdrawalsCents: number;
   unredeemedVaultLiabilityCents: number;
   pendingFulfillmentCents: number;
+  pendingMerchantPayoutsCents?: number;
+  earmarkedStoreReservesCents?: number;
   totalLiabilitiesCents: number;
   maxAffordableCardCents: number;
+  merchantPayoutCapacityCents?: number;
   targetMaxEvCents: number;
   solvencyRatio: number;
   isSolvent: boolean;
@@ -308,13 +344,12 @@ export interface MerchantStore {
   planTier: PlanTier;
   subscriptionStatus: 'active' | 'trialing' | 'past_due' | 'canceled';
   stripeSubscriptionId?: string;
+  checkoutSessionId?: string;
+  cancelAtPeriodEnd?: boolean;
   currentPeriodEnd: string;
   monthlyHistory: MonthlyMetric[];
   createdAt: string;
   updatedAt: string;
-  stripePublishableKey?: string;
-  hasStripeSecret?: boolean;
-  hasStripeWebhookSecret?: boolean;
   supportEmail?: string;
   heroBadge?: string;
   seoTitle?: string;
@@ -359,6 +394,12 @@ export interface MerchantStoreOverview {
   plan: SaaSPlanConfig;
   solvency: SolvencyMetrics;
   setFinancials: SetSolvencySummary[];
+  merchantPayouts?: MerchantPayout[];
+  payoutAccount?: {
+    connectAccountId: string;
+    payoutsEnabled: boolean;
+    kycStatus: KycStatus;
+  };
   kpis: {
     totalRips: number;
     totalGrossSalesCents: number;

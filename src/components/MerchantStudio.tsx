@@ -24,6 +24,7 @@ import type {
   TcgGameId,
   UserProfile,
 } from '../types/app';
+import { ExternalLink } from 'lucide-react';
 import { CreateStoreModal } from './CreateStoreModal';
 
 type StudioTab = 'overview' | 'builder' | 'liquidity' | 'orders' | 'billing';
@@ -92,9 +93,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
   const [formGaId, setFormGaId] = useState('');
   const [formMetaPixelId, setFormMetaPixelId] = useState('');
   const [formTiktokPixelId, setFormTiktokPixelId] = useState('');
-  const [formStripePublishableKey, setFormStripePublishableKey] = useState('');
-  const [formStripeSecretKey, setFormStripeSecretKey] = useState('');
-  const [formStripeWebhookSecret, setFormStripeWebhookSecret] = useState('');
   const [formPages, setFormPages] = useState<Array<{id?: string; slug: string; title: string; body: string; enabled: boolean; sortOrder: number}>>([]);
   const [formPromoCodes, setFormPromoCodes] = useState<Array<{id?: string; code: string; label: string; discountCents: number; percentOff: number; maxRedemptions: number; active: boolean}>>([]);
 
@@ -168,9 +166,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         setFormGaId(res.store.trackingGaId || '');
         setFormMetaPixelId(res.store.trackingMetaPixelId || '');
         setFormTiktokPixelId(res.store.trackingTiktokPixelId || '');
-        setFormStripePublishableKey(res.store.stripePublishableKey || '');
-        setFormStripeSecretKey('');
-        setFormStripeWebhookSecret('');
         setFormPages((res.store.pages || []).map((p: any) => ({ id: p.id, slug: p.slug, title: p.title, body: p.body, enabled: p.enabled !== false, sortOrder: p.sortOrder ?? 0 })));
         setFormPromoCodes((res.store.promoCodes || []).map((p: any) => ({ id: p.id, code: p.code, label: p.label || '', discountCents: p.discountCents || 0, percentOff: p.percentOff || 0, maxRedemptions: p.maxRedemptions || 0, active: p.active !== false })));
       } catch (err) {
@@ -245,9 +240,6 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             trackingGaId: formGaId,
             trackingMetaPixelId: formMetaPixelId,
             trackingTiktokPixelId: formTiktokPixelId,
-            stripePublishableKey: formStripePublishableKey,
-            stripeSecretKey: formStripeSecretKey || undefined,
-            stripeWebhookSecret: formStripeWebhookSecret || undefined,
             pages: formPages,
             promoCodes: formPromoCodes,
           }),
@@ -271,18 +263,137 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
     setMessage(null);
     try {
       const amountCents = Math.round(Number(liqAmountDollars || 0) * 100);
-      await apiRequest(
-        `/api/merchant/stores/${overview.store.id}/liquidity`,
+      if (liqAction === 'deposit') {
+        // Merchant reserve top-ups go through verified Stripe Checkout (purpose: store_reserve).
+        const checkout = await apiRequest<{
+          mode: 'live_stripe' | 'preview_checkout';
+          sessionId: string;
+          checkoutUrl?: string;
+        }>('/api/stripe/checkout', {
+          method: 'POST',
+          body: JSON.stringify({
+            purpose: 'store_reserve',
+            amountCents,
+            storeSlug: overview.store.slug,
+            preferRole: 'merchant',
+          }),
+        });
+        if (checkout.mode === 'live_stripe' && checkout.checkoutUrl) {
+          try {
+            sessionStorage.setItem(
+              'gr_pending_checkout',
+              JSON.stringify({
+                purpose: 'store_reserve',
+                storeSlug: overview.store.slug,
+                storeId: overview.store.id,
+                sessionId: checkout.sessionId,
+              })
+            );
+          } catch {
+            // Non-critical: return handling also reads URL query params.
+          }
+          window.location.assign(checkout.checkoutUrl);
+          return;
+        }
+        await apiRequest(`/api/merchant/stores/${overview.store.id}/liquidity`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'deposit', amountCents, sessionId: checkout.sessionId }),
+        });
+        await loadOverview(overview.store.id);
+        setMessage({
+          type: 'info',
+          text: `Preview reserve funded with ${formatUsd(amountCents)}.`,
+        });
+        return;
+      }
+
+      const res = await apiRequest<{
+        payout: { id: string; status: string; amountCents: number };
+      }>(`/api/merchant/stores/${overview.store.id}/liquidity`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'withdraw', amountCents }),
+      });
+      await loadOverview(overview.store.id);
+      setMessage({
+        type: 'info',
+        text:
+          res.payout.status === 'completed'
+            ? `Surplus payout of ${formatUsd(res.payout.amountCents)} sent via Stripe Connect transfer.`
+            : `Surplus payout of ${formatUsd(res.payout.amountCents)} queued (${res.payout.status}). Complete Stripe Connect onboarding to receive transfers.`,
+      });
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConnectOnboarding = async () => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await apiRequest<{
+        accountId: string;
+        onboardingUrl: string | null;
+        payoutsEnabled: boolean;
+      }>('/api/stripe/connect', {
+        method: 'POST',
+        body: JSON.stringify({ returnView: 'studio', preferRole: 'merchant' }),
+      });
+      if (res.onboardingUrl) {
+        window.location.assign(res.onboardingUrl);
+        return;
+      }
+      if (overview) await loadOverview(overview.store.id);
+      await loadStoresList(overview?.store.id);
+      setMessage({
+        type: 'info',
+        text: res.payoutsEnabled
+          ? 'Stripe Connect recipient transfers are active. Queued payouts will be sent automatically.'
+          : 'Stripe Connect account linked. Finish Stripe-hosted onboarding to activate transfers.',
+      });
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFlushPayouts = async () => {
+    if (!overview) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await apiRequest<{ attempted: number; completed: number; pending: number }>(
+        '/api/merchant/payouts/flush',
         {
           method: 'POST',
-          body: JSON.stringify({ action: liqAction, amountCents }),
+          body: JSON.stringify({ storeId: overview.store.id }),
         }
       );
       await loadOverview(overview.store.id);
       setMessage({
         type: 'info',
-        text: `Reserve ${liqAction === 'deposit' ? 'increased' : 'withdrawn'} by ${formatUsd(amountCents)}.`,
+        text:
+          res.pending === 0
+            ? 'All merchant surplus payouts are settled.'
+            : `Sent ${res.completed} payout(s); ${res.pending} still queued for Stripe Connect recipient activation.`,
       });
+    } catch (err) {
+      setMessage({ type: 'error', text: (err as Error).message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenBillingPortal = async () => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      const res = await apiRequest<{ url: string }>('/api/merchant/billing-portal', {
+        method: 'POST',
+      });
+      window.location.assign(res.url);
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message });
     } finally {
@@ -326,9 +437,61 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
 
   const handleBeginPlanChange = async (plan: SaaSPlanConfig) => {
     if (!overview) return;
+    // Clicking the current plan when cancel-at-period-end is scheduled means "keep it" (resume).
+    if (
+      plan.id === overview.store.planTier &&
+      (overview.store.cancelAtPeriodEnd || overview.store.subscriptionStatus === 'canceled')
+    ) {
+      await handleToggleSubscription('resume');
+      return;
+    }
     setSaving(true);
     setMessage(null);
+    const store = overview.store;
     try {
+      // Paid -> paid updates the existing Stripe subscription item price in place (prorated).
+      if (
+        plan.monthlyPriceCents > 0 &&
+        store.planTier !== 'free' &&
+        store.subscriptionStatus !== 'canceled'
+      ) {
+        await apiRequest(`/api/merchant/stores/${store.id}/plan`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'change', planTier: plan.id }),
+        });
+        setPendingPlanSwitch(null);
+        await loadStoresList(store.id);
+        await loadOverview(store.id);
+        onStoresChanged();
+        setMessage({
+          type: 'info',
+          text: `Switched to ${plan.name} (${formatUsd(plan.monthlyPriceCents)}/mo). Prorated changes are applied to your existing subscription — no new subscription created.`,
+        });
+        return;
+      }
+
+      // Paid -> free schedules cancellation at period end with automatic downgrade to hosted free.
+      if (plan.id === 'free' && store.planTier !== 'free') {
+        const res = await apiRequest<{ scheduledPlanTier?: string }>(
+          `/api/merchant/stores/${store.id}/plan`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ planTier: 'free' }),
+          }
+        );
+        await loadStoresList(store.id);
+        await loadOverview(store.id);
+        onStoresChanged();
+        setMessage({
+          type: 'info',
+          text: res.scheduledPlanTier === 'free'
+            ? 'Downgrade to Free scheduled for period end. Your storefront stays live on your current plan until then.'
+            : `Switched to Free ($0/mo · ${plan.platformFeePct}% platform fee per rip).`,
+        });
+        return;
+      }
+
+      // Free -> paid or canceled reactivation requires a new Checkout subscription session.
       const res = await apiRequest<{
         mode: 'live_stripe' | 'preview_checkout' | 'free_plan';
         sessionId: string;
@@ -340,13 +503,14 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
           method: 'POST',
           body: JSON.stringify({
             planTier: plan.id,
-            storeName: overview.store.name,
+            storeId: store.id,
+            storeName: store.name,
           }),
         }
       );
       if (res.mode === 'free_plan') {
         await apiRequest(
-          `/api/merchant/stores/${overview.store.id}/plan`,
+          `/api/merchant/stores/${store.id}/plan`,
           {
             method: 'POST',
             body: JSON.stringify({
@@ -356,8 +520,8 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
           }
         );
         setPendingPlanSwitch(null);
-        await loadStoresList(overview.store.id);
-        await loadOverview(overview.store.id);
+        await loadStoresList(store.id);
+        await loadOverview(store.id);
         onStoresChanged();
         setMessage({
           type: 'info',
@@ -371,7 +535,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
             'gr_pending_subscription',
             JSON.stringify({
               intent: 'change_plan',
-              storeId: overview.store.id,
+              storeId: store.id,
               planTier: plan.id,
               sessionId: res.sessionId,
             })
@@ -439,8 +603,8 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
         type: 'info',
         text:
           action === 'cancel'
-            ? 'Subscription canceled and storefront paused.'
-            : 'Subscription resumed and storefront is live.',
+            ? 'Cancellation scheduled at period end. Your storefront stays live until the current billing period ends.'
+            : 'Subscription resumed — automatic renewal restored.',
       });
     } catch (err) {
       setMessage({ type: 'error', text: (err as Error).message });
@@ -1124,25 +1288,21 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       </div>
                     </div>
 
-                    <div className="border-t border-slate-800 pt-5 space-y-4">
-                      <div>
-                        <h4 className="font-display font-semibold text-sm text-slate-100">Stripe Credentials (Your Account)</h4>
-                        <p className="text-xs text-slate-400">Store your own Stripe keys for this storefront. Secrets are write-only (leave blank to keep existing). Use a restricted key with Checkout/Payments permissions.</p>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-slate-300">Publishable Key</label>
-                          <input value={formStripePublishableKey} onChange={(e)=>setFormStripePublishableKey(e.target.value)} placeholder="pk_live_..." className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
+                    <div className="border-t border-slate-800 pt-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h4 className="font-display font-semibold text-sm text-slate-100">GrailRip Platform Payments & Payouts</h4>
+                          <p className="text-xs text-slate-400 max-w-xl leading-relaxed">
+                            All pack rips are charged securely through GrailRip-managed Stripe Checkout — you never paste or store API keys here. Your net share ({(100 - overview.plan.platformFeePct).toFixed(2)}%) is queued above buyback/fulfillment liabilities and paid automatically to your Stripe Connect recipient balance.
+                          </p>
                         </div>
-                        <div className="space-y-1.5">
-                          <label className="block text-xs font-medium text-slate-300">Webhook Secret {overview.store.hasStripeWebhookSecret ? <span className="text-emerald-400">(set)</span> : <span className="text-slate-500">(not set)</span>}</label>
-                          <input type="password" value={formStripeWebhookSecret} onChange={(e)=>setFormStripeWebhookSecret(e.target.value)} placeholder="whsec_... (leave blank to keep)" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
-                        </div>
-                      </div>
-                      <div className="space-y-1.5">
-                        <label className="block text-xs font-medium text-slate-300">Secret Key {overview.store.hasStripeSecret ? <span className="text-emerald-400">(set)</span> : <span className="text-slate-500">(not set)</span>}</label>
-                        <input type="password" value={formStripeSecretKey} onChange={(e)=>setFormStripeSecretKey(e.target.value)} placeholder="sk_live_... (leave blank to keep)" className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm font-mono text-slate-100 outline-none" />
-                        <p className="text-[11px] text-slate-500">Keys are stored for this store only and never shown back after save. For production, use your own Stripe account and webhook endpoint.</p>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('liquidity')}
+                          className="px-3.5 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200"
+                        >
+                          Manage Payouts & Reserves
+                        </button>
                       </div>
                     </div>
 
@@ -1212,22 +1372,71 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       </p>
                     </div>
                     <div className="bg-[#111622] border border-slate-800 rounded-xl p-5">
-                      <p className="text-xs text-slate-400">Safety Floor</p>
-                      <p className="font-mono font-bold text-2xl text-slate-200 tabular-nums mt-1">
-                        {formatUsd(overview.solvency.safetyBufferCents)}
+                      <p className="text-xs text-slate-400">Surplus Payout Capacity</p>
+                      <p className="font-mono font-bold text-2xl text-emerald-400 tabular-nums mt-1">
+                        {formatUsd(overview.solvency.merchantPayoutCapacityCents ?? 0)}
                       </p>
                     </div>
                     <div className="bg-[#111622] border border-slate-800 rounded-xl p-5">
-                      <p className="text-xs text-slate-400">Total Liabilities</p>
+                      <p className="text-xs text-slate-400">Buyback & Fulfillment Reserve</p>
                       <p className="font-mono font-bold text-2xl text-amber-300 tabular-nums mt-1">
                         {formatUsd(overview.solvency.totalLiabilitiesCents)}
                       </p>
                     </div>
                     <div className="bg-[#111622] border border-slate-800 rounded-xl p-5">
-                      <p className="text-xs text-slate-400">Solvency Ratio</p>
-                      <p className="font-mono font-bold text-2xl text-emerald-400 tabular-nums mt-1">
-                        {overview.solvency.solvencyRatio.toFixed(2)}x
+                      <p className="text-xs text-slate-400">Queued / In-flight Payouts</p>
+                      <p className="font-mono font-bold text-2xl text-slate-200 tabular-nums mt-1">
+                        {formatUsd(overview.solvency.pendingMerchantPayoutsCents ?? 0)}
                       </p>
+                    </div>
+                  </div>
+
+                  {/* Stripe Connect Payout Account */}
+                  <div className="bg-[#111622] border border-slate-800 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <h4 className="font-display font-semibold text-sm text-slate-100">
+                          Stripe Connect Recipient Account
+                        </h4>
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded ${
+                            overview.payoutAccount?.payoutsEnabled
+                              ? 'bg-emerald-950/60 text-emerald-300 border border-emerald-700/50'
+                              : 'bg-amber-950/60 text-amber-300 border border-amber-700/50'
+                          }`}
+                        >
+                          {overview.payoutAccount?.payoutsEnabled ? 'TRANSFERS ACTIVE' : 'ONBOARDING REQUIRED'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 max-w-2xl leading-relaxed">
+                        {overview.payoutAccount?.payoutsEnabled
+                          ? 'Surplus reserves above buyback/fulfillment liabilities are transferred automatically to your Stripe recipient balance.'
+                          : 'Complete Stripe-hosted onboarding and verification so merchant surplus payouts and manual reserve withdrawals can be transferred to your recipient balance.'}
+                      </p>
+                      {overview.payoutAccount?.connectAccountId && (
+                        <p className="text-[11px] font-mono text-slate-500">
+                          {overview.payoutAccount.connectAccountId}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleConnectOnboarding}
+                        className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 disabled:opacity-50 inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        {overview.payoutAccount?.payoutsEnabled ? 'Re-check Stripe' : 'Set up Stripe Payouts'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={handleFlushPayouts}
+                        className="px-3.5 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 disabled:opacity-50"
+                      >
+                        Send Queued Payouts
+                      </button>
                     </div>
                   </div>
 
@@ -1242,8 +1451,8 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                         onChange={(e) => setLiqAction(e.target.value as 'deposit' | 'withdraw')}
                         className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 text-sm text-slate-100"
                       >
-                        <option value="deposit">Deposit Treasury Reserve</option>
-                        <option value="withdraw">Withdraw Surplus Reserve</option>
+                        <option value="deposit">Top Up Reserve via Stripe Checkout</option>
+                        <option value="withdraw">Pay Out Surplus to Stripe Connect</option>
                       </select>
                     </div>
                     <div className="space-y-1.5 flex-1">
@@ -1262,9 +1471,69 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                       disabled={saving}
                       className="px-5 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-sm font-semibold text-white whitespace-nowrap"
                     >
-                      Apply Reserve Update
+                      {liqAction === 'deposit' ? 'Continue to Stripe Checkout' : 'Queue Payout'}
                     </button>
                   </form>
+
+                  <div className="bg-[#111622] border border-slate-800 rounded-xl overflow-hidden">
+                    <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
+                      <h3 className="font-display font-semibold text-base text-slate-100">
+                        Merchant Surplus Payouts
+                      </h3>
+                      <span className="text-xs text-slate-500">
+                        {(overview.merchantPayouts || []).length} queued / paid
+                      </span>
+                    </div>
+                    {(overview.merchantPayouts || []).length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-400">
+                        No surplus payouts yet. Paid rips automatically queue payouts above your buyback and fulfillment liabilities.
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs">
+                          <thead className="text-left text-slate-500 border-b border-slate-800">
+                            <tr>
+                              <th className="py-3 px-6 font-medium">Reference</th>
+                              <th className="py-3 px-4 font-medium">Status</th>
+                              <th className="py-3 px-4 font-medium">Stripe Transfer</th>
+                              <th className="py-3 px-6 font-medium text-right">Amount</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {(overview.merchantPayouts || []).slice(0, 15).map((mp) => (
+                              <tr key={mp.id}>
+                                <td className="py-3 px-6 text-slate-300">
+                                  <p className="font-mono">{mp.referenceId || mp.id}</p>
+                                  {mp.failureReason && (
+                                    <p className="text-[11px] text-amber-300/90 mt-0.5">{mp.failureReason}</p>
+                                  )}
+                                </td>
+                                <td className="py-3 px-4 capitalize">
+                                  <span
+                                    className={
+                                      mp.status === 'completed'
+                                        ? 'text-emerald-400'
+                                        : mp.status === 'failed'
+                                          ? 'text-rose-400'
+                                          : 'text-amber-300'
+                                    }
+                                  >
+                                    {mp.status}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 font-mono text-slate-400">
+                                  {mp.stripeTransferId || '—'}
+                                </td>
+                                <td className="py-3 px-6 text-right font-mono tabular-nums text-slate-100">
+                                  {formatUsd(mp.amountCents)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
 
                   <div className="bg-[#111622] border border-slate-800 rounded-xl overflow-hidden">
                     <div className="px-6 py-4 border-b border-slate-800">
@@ -1424,6 +1693,23 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
               {/* BILLING & PLAN TAB */}
               {activeTab === 'billing' && (
                 <div className="space-y-6">
+                  {overview.store.subscriptionStatus === 'past_due' && (
+                    <div className="bg-amber-950/30 border border-amber-500/40 rounded-xl p-4 text-xs text-amber-200 leading-relaxed">
+                      <strong>Payment past due:</strong> Your last subscription invoice failed. Your storefront remains live during the dunning grace period — update your payment method in the Stripe billing portal to avoid automatic pause.
+                    </div>
+                  )}
+                  {overview.store.cancelAtPeriodEnd && overview.store.subscriptionStatus !== 'canceled' && (
+                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-4 text-xs text-slate-200 leading-relaxed">
+                      <strong>Cancellation scheduled:</strong> Your subscription will not renew and is set to {overview.store.planTier === 'free' ? 'end' : 'cancel'} on{' '}
+                      {new Date(overview.store.currentPeriodEnd).toLocaleDateString()}. Your storefront stays live until then. Resume anytime to restore automatic renewal.
+                    </div>
+                  )}
+                  {overview.store.subscriptionStatus === 'canceled' && (
+                    <div className="bg-rose-950/30 border border-rose-500/40 rounded-xl p-4 text-xs text-rose-200 leading-relaxed">
+                      <strong>Subscription canceled:</strong> Paid storefront features are paused. Start a new subscription checkout below to reactivate.
+                    </div>
+                  )}
+
                   <div className="bg-[#111622] border border-slate-800 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                     <div className="space-y-1">
                       <p className="text-xs text-slate-400">Current Subscription</p>
@@ -1434,27 +1720,44 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                         </span>
                       </h3>
                       <p className="text-xs text-slate-400">
-                        Status: <span className="capitalize text-slate-200">{overview.store.subscriptionStatus}</span> ·{' '}
+                        Status: <span className="capitalize text-slate-200">{overview.store.subscriptionStatus}</span>
+                        {overview.store.cancelAtPeriodEnd ? ' (cancels at period end)' : ''} ·{' '}
                         Platform fee: {overview.plan.platformFeePct}% / rip ·{' '}
                         {overview.plan.monthlyPriceCents === 0
                           ? 'No monthly billing'
                           : `Next renewal ${new Date(overview.store.currentPeriodEnd).toLocaleDateString()}`}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() =>
-                        handleToggleSubscription(
-                          overview.store.subscriptionStatus === 'canceled' ? 'resume' : 'cancel'
-                        )
-                      }
-                      className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 whitespace-nowrap"
-                    >
-                      {overview.store.subscriptionStatus === 'canceled'
-                        ? 'Resume Subscription'
-                        : 'Cancel Subscription'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {overview.store.planTier !== 'free' && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={handleOpenBillingPortal}
+                          className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 whitespace-nowrap disabled:opacity-50 inline-flex items-center gap-1.5"
+                        >
+                          Manage Billing <ExternalLink className="w-3 h-3" />
+                        </button>
+                      )}
+                      {overview.store.planTier !== 'free' && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            handleToggleSubscription(
+                              overview.store.cancelAtPeriodEnd || overview.store.subscriptionStatus === 'canceled'
+                                ? 'resume'
+                                : 'cancel'
+                            )
+                          }
+                          className="px-4 py-2 rounded-lg border border-slate-700 hover:border-slate-500 text-xs font-medium text-slate-200 whitespace-nowrap disabled:opacity-50"
+                        >
+                          {overview.store.cancelAtPeriodEnd || overview.store.subscriptionStatus === 'canceled'
+                            ? 'Resume Subscription'
+                            : 'Cancel Subscription'}
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {pendingPlanSwitch && (
@@ -1515,17 +1818,21 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                           </div>
                           <button
                             type="button"
-                            disabled={isCurrent || saving}
+                            disabled={(isCurrent && !overview.store.cancelAtPeriodEnd) || saving}
                             onClick={() => handleBeginPlanChange(p)}
                             className={`w-full py-2.5 rounded-lg text-xs font-semibold transition-colors ${
-                              isCurrent
+                              isCurrent && !overview.store.cancelAtPeriodEnd
                                 ? 'bg-slate-800 text-slate-400 cursor-default'
                                 : isFree
                                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                                   : 'bg-rose-600 hover:bg-rose-500 text-white'
                             }`}
                           >
-                            {isCurrent ? 'Current Plan' : `Switch to ${p.name}`}
+                            {isCurrent
+                              ? overview.store.cancelAtPeriodEnd
+                                ? 'Keep Current Plan'
+                                : 'Current Plan'
+                              : `Switch to ${p.name}`}
                           </button>
                         </div>
                       );

@@ -10,7 +10,15 @@ export type CardRarityTier = 'common' | 'uncommon' | 'holo' | 'ultra' | 'secret'
 
 export type TcgGameId = 'pokemon' | 'one-piece' | 'magic' | 'yugioh' | 'lorcana';
 
-export type PullStatus = 'pulled' | 'vaulted' | 'sold_back' | 'shipping_requested' | 'shipped' | 'delivered';
+export type PullStatus =
+  | 'pulled'
+  | 'unclaimed'
+  | 'vaulted'
+  | 'sold_back'
+  | 'shipping_requested'
+  | 'shipped'
+  | 'delivered'
+  | 'revoked';
 
 export type ShipmentStatus =
   | 'label_generated'
@@ -35,6 +43,7 @@ export interface User {
   passwordHash: string;
   role: UserRole;
   balanceCents: number;
+  clawbackDebtCents?: number;
   kycStatus: KycStatus;
   kycSubmittedAt?: string;
   kycDocumentType?: string;
@@ -102,6 +111,8 @@ export interface RipStore {
   planTier: PlanTier;
   subscriptionStatus: SubscriptionStatus;
   stripeSubscriptionId?: string;
+  checkoutSessionId?: string;
+  cancelAtPeriodEnd?: boolean;
   currentPeriodEnd: string;
   liquidity: LiquidityPool;
   monthlyHistory: MonthlyMetric[];
@@ -166,7 +177,10 @@ export interface PullRecord {
   setName: string;
   card: PokemonCard;
   packCostCents: number;
-  paymentSource: 'wallet' | 'stripe';
+  paymentSource: 'wallet' | 'stripe' | 'free_play';
+  pullKind: 'paid' | 'free_play';
+  claimPriceCents?: number;
+  claimedAt?: string;
   stripePaymentId?: string;
   status: PullStatus;
   maxAffordableAtPullCents: number;
@@ -206,7 +220,38 @@ export interface WithdrawalRequest {
   destinationLabel: string;
   stripeTransferId: string;
   status: 'processing' | 'completed' | 'failed';
+  failureReason?: string;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface MerchantPayout {
+  id: string;
+  storeId: string;
+  ownerId: string;
+  amountCents: number;
+  status: 'pending' | 'processing' | 'completed' | 'failed';
+  stripeTransferId: string;
+  idempotencyKey: string;
+  referenceId: string;
+  failureReason: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PendingSubscription {
+  subscriptionId: string;
+  sessionId: string;
+  userId: string;
+  planTier: Exclude<PlanTier, 'free'>;
+  status: string;
+  amountCents: number;
+  stripeInvoiceId: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+  storeId?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LedgerEntry {
@@ -215,12 +260,22 @@ export interface LedgerEntry {
   type:
     | 'stripe_deposit'
     | 'pack_rip_revenue'
+    | 'free_play_claim'
     | 'buyback_credit'
+    | 'commission_credit'
     | 'withdrawal_payout'
+    | 'withdrawal_refund'
+    | 'merchant_payout'
     | 'fulfillment_cost'
     | 'treasury_injection'
     | 'treasury_withdrawal'
-    | 'subscription_charge';
+    | 'subscription_charge'
+    | 'deposit_reversal'
+    | 'reserve_reversal'
+    | 'payment_reversal'
+    | 'dispute_clawback'
+    | 'dispute_reinstatement'
+    | 'clawback_repayment';
   amountCents: number;
   userId?: string;
   referenceId: string;
@@ -256,6 +311,8 @@ export interface StoreData {
   pulls: PullRecord[];
   shipments: ShipmentOrder[];
   withdrawals: WithdrawalRequest[];
+  merchantPayouts: MerchantPayout[];
+  pendingSubscriptions: PendingSubscription[];
   ledger: LedgerEntry[];
   monthlyHistory: MonthlyMetric[];
   liquidity: LiquidityPool;

@@ -101,6 +101,7 @@ authRoutes.post('/api/auth/register', async (c) => {
       passwordHash,
       role: 'collector' as const,
       balanceCents: 0,
+      clawbackDebtCents: 0,
       kycStatus: 'unverified' as const,
       createdAt: new Date().toISOString(),
     };
@@ -127,6 +128,7 @@ authRoutes.post('/api/auth/merchant-register', async (c) => {
       passwordHash,
       role: 'merchant' as const,
       balanceCents: 0,
+      clawbackDebtCents: 0,
       kycStatus: 'pending' as const,
       createdAt: new Date().toISOString(),
     };

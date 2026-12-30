@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, Search } from 'lucide-react';
 import { formatPct, formatUsd } from '../lib/api';
 import type {
+  FreePlayOddsData,
   PokemonCard,
   PokemonSet,
   PublicPullHighlight,
@@ -19,6 +20,13 @@ interface RipArenaProps {
   cards: PokemonCard[];
   cardOdds: Record<number, number>;
   odds: TierOddsSummary[];
+  freePlayOdds?: FreePlayOddsData | null;
+  paidExpectedValueCents?: number;
+  playMode: 'paid' | 'free';
+  onPlayModeChange: (mode: 'paid' | 'free') => void;
+  onRipFreePlay: () => Promise<PullRecord | null>;
+  onClaimFreePlayWallet: (pullId: string) => void;
+  onClaimFreePlayStripe: (pull: PullRecord) => void;
   recentPulls: PublicPullHighlight[];
   loadingSet: boolean;
   user: UserProfile | null;
@@ -60,6 +68,13 @@ export const RipArena: React.FC<RipArenaProps> = ({
   cards,
   cardOdds,
   odds,
+  freePlayOdds,
+  paidExpectedValueCents = 0,
+  playMode,
+  onPlayModeChange,
+  onRipFreePlay,
+  onClaimFreePlayWallet,
+  onClaimFreePlayStripe,
   recentPulls,
   loadingSet,
   user,
@@ -88,6 +103,7 @@ export const RipArena: React.FC<RipArenaProps> = ({
   const [catalogFilter, setCatalogFilter] = useState<'all' | 'hits'>('all');
   const [selectedGame, setSelectedGame] = useState<'all' | TcgGameId>('all');
   const [mintingCredit, setMintingCredit] = useState(false);
+  const [showPaidOddsOverlay, setShowPaidOddsOverlay] = useState(false);
 
   const availableGames = useMemo(() => {
     const map = new Map<TcgGameId, string>();
@@ -126,9 +142,16 @@ export const RipArena: React.FC<RipArenaProps> = ({
       .slice(0, 4);
   }, [cards]);
 
+  const isFreePlay = playMode === 'free';
+  const displayingPaidOdds = !isFreePlay || showPaidOddsOverlay;
+  const displayedCardOdds =
+    isFreePlay && !showPaidOddsOverlay ? (freePlayOdds?.cardOdds ?? {}) : cardOdds;
+
   const activeTierOdds = useMemo(() => {
-    return odds.filter((row) => row.eligibleCount > 0);
-  }, [odds]);
+    const source =
+      displayingPaidOdds || !freePlayOdds ? odds : freePlayOdds.odds;
+    return source.filter((row) => row.eligibleCount > 0);
+  }, [displayingPaidOdds, freePlayOdds, odds]);
 
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -184,8 +207,13 @@ export const RipArena: React.FC<RipArenaProps> = ({
                   <p className="text-[11px] text-slate-400 truncate">
                     {item.collectorHandle} · {formatRelativeTime(item.createdAt)}
                   </p>
-                  <p className="text-xs font-mono font-semibold text-emerald-400 mt-0.5">
-                    {formatUsd(item.marketPriceCents)}
+                  <p className="text-xs font-mono font-semibold text-emerald-400 mt-0.5 flex items-center gap-1.5">
+                    <span>{formatUsd(item.marketPriceCents)}</span>
+                    {item.pullKind === 'free_play' && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-sans text-[10px] font-medium">
+                        Free Play
+                      </span>
+                    )}
                   </p>
                 </div>
               </div>
@@ -198,23 +226,96 @@ export const RipArena: React.FC<RipArenaProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
         {/* Left Column: Vending Set Selector, Top Chase Cards & Transparent Drop Rates */}
         <div className="lg:col-span-6 flex flex-col justify-between bg-[#111622] border border-slate-800/90 rounded-xl p-6 lg:p-8 space-y-6">
+          {/* Paid Rips vs Free Play segmented toggle */}
+          <div
+            role="tablist"
+            aria-label="Rip mode"
+            className="grid grid-cols-2 gap-1.5 p-1.5 bg-[#090C12] border border-slate-800 rounded-xl"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!isFreePlay}
+              disabled={ripping || resolvingAction}
+              onClick={() => {
+                onPlayModeChange('paid');
+                setShowPaidOddsOverlay(false);
+              }}
+              className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                !isFreePlay
+                  ? 'bg-rose-600 text-white shadow'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+              }`}
+            >
+              Paid Rips · {priceLabel}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isFreePlay}
+              disabled={ripping || resolvingAction}
+              onClick={() => {
+                onPlayModeChange('free');
+                setShowPaidOddsOverlay(false);
+              }}
+              className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-colors ${
+                isFreePlay
+                  ? 'bg-emerald-600 text-white shadow'
+                  : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/60'
+              }`}
+            >
+              Free Play · $0.00 Boosted
+            </button>
+          </div>
+
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-              <span>{heroBadge || 'TCGplayer Verified Pricing'}</span>
-              <span aria-hidden="true">·</span>
-              <span>{priceLabel} Digital Pack</span>
-              <span aria-hidden="true">·</span>
-              <span>Instant Buyback or Ship</span>
+              {isFreePlay ? (
+                <>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+                    Free Play · Boosted Odds
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>$0.00 Rip Cost</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Claim at Market Value</span>
+                </>
+              ) : (
+                <>
+                  <span>{heroBadge || 'TCGplayer Verified Pricing'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{priceLabel} Digital Pack</span>
+                  <span aria-hidden="true">·</span>
+                  <span>Instant Buyback or Ship</span>
+                </>
+              )}
             </div>
 
             <h1 className="font-display font-bold text-3xl sm:text-4xl text-slate-50 tracking-tight leading-tight text-balance">
-              Rip Authentic {singleGameLabel || 'Trading Card'} Packs for {priceLabel.replace('.00', '')}
+              {isFreePlay ? (
+                <>Rip {currentSet?.gameLabel || singleGameLabel || 'Trading Card'} Packs Free</>
+              ) : (
+                <>
+                  Rip Authentic {singleGameLabel || 'Trading Card'} Packs for{' '}
+                  {priceLabel.replace('.00', '')}
+                </>
+              )}
             </h1>
 
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-              Pick a game and set, tear open a sealed pack under the display stage, and choose to
-              take an instant 100% market buyback, vault your card, or ship it physically to your
-              door.
+              {isFreePlay ? (
+                <>
+                  Rip for $0 with genuinely value-boosted odds. Every pull is a real in-stock card
+                  at its true TCGplayer market price — pay that locked price (wallet or card) to
+                  claim it to your vault and ship it home. Free Play pulls have no instant buyback.
+                </>
+              ) : (
+                <>
+                  Pick a game and set, tear open a sealed pack under the display stage, and choose to
+                  take an instant 100% market buyback, vault your card, or ship it physically to your
+                  door.
+                </>
+              )}
             </p>
           </div>
 
@@ -282,8 +383,12 @@ export const RipArena: React.FC<RipArenaProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2 text-xs font-semibold">
                         <span className="truncate">{s.name}</span>
-                        <span className="font-mono text-emerald-400 shrink-0">
-                          {priceLabel.replace('.00', '')}
+                        <span
+                          className={`font-mono shrink-0 ${
+                            isFreePlay ? 'text-emerald-300' : 'text-emerald-400'
+                          }`}
+                        >
+                          {isFreePlay ? 'FREE' : priceLabel.replace('.00', '')}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-400 truncate mt-0.5">
@@ -341,9 +446,12 @@ export const RipArena: React.FC<RipArenaProps> = ({
                       <span className="text-emerald-400 font-semibold">
                         {formatUsd(card.marketPriceCents)}
                       </span>
-                      <span className="text-slate-400 truncate max-w-[68px]">
-                        {(cardOdds[card.productId] ?? 0) > 0
-                          ? formatPct(cardOdds[card.productId])
+                      <span
+                        className="text-slate-400 truncate max-w-[72px]"
+                        title={isFreePlay && !showPaidOddsOverlay ? 'Free Play boosted odds' : 'Paid pack odds'}
+                      >
+                        {(displayedCardOdds[card.productId] ?? 0) > 0
+                          ? formatPct(displayedCardOdds[card.productId])
                           : `#${card.number}`}
                       </span>
                     </div>
@@ -353,12 +461,42 @@ export const RipArena: React.FC<RipArenaProps> = ({
             </div>
           )}
 
-          {/* Published Fair Drop Rates Table */}
+          {/* Published Fair Drop Rates Table (Free Play showcase odds kept strictly separate) */}
           <div id="drop-rates" className="border-t border-slate-800 pt-5 space-y-3">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-200">Published Pack Drop Rates</span>
-              <span className="text-slate-400">Verifiable Odds per {priceLabel} Rip</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-200">
+                {displayingPaidOdds
+                  ? 'Paid Pack Drop Rates (Standard Odds)'
+                  : 'Free Play Showcase Drop Rates (Boosted Odds)'}
+              </span>
+              {isFreePlay ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPaidOddsOverlay((v) => !v)}
+                  className="px-2.5 py-1 rounded-md border border-slate-700 text-[11px] text-slate-300 hover:text-white hover:border-slate-500 transition-colors"
+                >
+                  {showPaidOddsOverlay ? 'Show Free Play Odds' : 'View Paid Pack Odds'}
+                </button>
+              ) : (
+                <span className="text-slate-400">Verifiable Odds per {priceLabel} Rip</span>
+              )}
             </div>
+            {isFreePlay && !showPaidOddsOverlay && (
+              <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-100/90 leading-relaxed space-y-1">
+                <p>
+                  <strong>Boosted odds, never fake prices:</strong> Free Play draws from the same
+                  real in-stock cards with value-weighted probability, so chase cards appear more
+                  often than in paid packs.
+                </p>
+                <p className="text-emerald-200/80">
+                  Avg Free Play pull market value:{' '}
+                  <strong>{formatUsd(freePlayOdds?.expectedValueCents ?? 0)}</strong> vs{' '}
+                  {priceLabel} paid pack avg{' '}
+                  <strong>{formatUsd(paidExpectedValueCents)}</strong>. Claim price is always the
+                  card&apos;s locked market value.
+                </p>
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -398,8 +536,12 @@ export const RipArena: React.FC<RipArenaProps> = ({
           loadingSet={loadingSet}
           ripping={ripping}
           resolvingAction={resolvingAction}
-          canAffordWalletRip={canAffordWalletRip}
-          packPriceCents={packPriceCents}
+          canAffordWalletRip={isFreePlay ? true : canAffordWalletRip}
+          freePlayMode={isFreePlay}
+          onRipFreePlay={onRipFreePlay}
+          onClaimFreePlayWallet={onClaimFreePlayWallet}
+          onClaimFreePlayStripe={onClaimFreePlayStripe}
+          packPriceCents={isFreePlay ? 0 : packPriceCents}
           packArtworkUrl={packArtworkUrl}
           accentColor={accentColor}
           testCreditsEnabled={testCreditsEnabled}
@@ -420,27 +562,29 @@ export const RipArena: React.FC<RipArenaProps> = ({
       <section id="how-it-works" className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-[#111622] border border-slate-800/90 rounded-xl p-6 space-y-2">
           <p className="font-mono text-xs text-rose-400 font-semibold">
-            01. Select & Rip for {priceLabel.replace('.00', '')}
+            {isFreePlay ? '01. Rip Free ($0.00)' : `01. Select & Rip for ${priceLabel.replace('.00', '')}`}
           </p>
           <h3 className="font-display font-semibold text-base text-slate-100">
-            Buy a Sealed Digital Pack
+            {isFreePlay ? 'Unseal with Boosted Odds' : 'Buy a Sealed Digital Pack'}
           </h3>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Pick any supported TCGplayer game and set with transparent published odds, tear open
-            the foil pack, and inspect your pull with real-time 3D holographic lighting.
+            {isFreePlay
+              ? 'Tear open a Free Play showcase pack at zero cost. Value-weighted draw odds boost chase frequency — published transparently above.'
+              : 'Pick any supported TCGplayer game and set with transparent published odds, tear open the foil pack, and inspect your pull with real-time 3D holographic lighting.'}
           </p>
         </div>
 
         <div className="bg-[#111622] border border-slate-800/90 rounded-xl p-6 space-y-2">
           <p className="font-mono text-xs text-emerald-400 font-semibold">
-            02. Instant Buyback or Vault
+            {isFreePlay ? '02. Claim at Market Value' : '02. Instant Buyback or Vault'}
           </p>
           <h3 className="font-display font-semibold text-base text-slate-100">
-            Immediate Collector Liquidity
+            {isFreePlay ? 'Own the Real Card' : 'Immediate Collector Liquidity'}
           </h3>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Don&apos;t want to keep a pull? Sell it back instantly at 100% of TCGplayer market
-            value and withdraw any balance of $5.00 or more via Stripe.
+            {isFreePlay
+              ? 'Love your pull? Claim it by paying its locked TCGplayer market value via wallet balance or Stripe Checkout. Skip any pull you don’t want — you never paid a cent.'
+              : 'Don’t want to keep a pull? Sell it back instantly at 100% of TCGplayer market value and withdraw any balance of $5.00 or more via Stripe.'}
           </p>
         </div>
 
@@ -466,7 +610,10 @@ export const RipArena: React.FC<RipArenaProps> = ({
               {currentSet?.name || 'Set'} Pack Pool
             </h2>
             <p className="text-xs text-slate-400 mt-1">
-              {storeTagline ? `${storeTagline} · ` : ''}Live TCGplayer market values and per-card drop rates for this {priceLabel} pack.
+              {storeTagline ? `${storeTagline} · ` : ''}Live TCGplayer market values and{' '}
+              {displayingPaidOdds
+                ? `paid pack (${priceLabel}) drop rates.`
+                : 'Free Play boosted showcase odds (free rip; claim at market value).'}
             </p>
           </div>
 
@@ -527,7 +674,7 @@ export const RipArena: React.FC<RipArenaProps> = ({
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             {filteredCards.slice(0, 30).map((card) => {
-              const dropChance = cardOdds[card.productId] ?? 0;
+              const dropChance = displayedCardOdds[card.productId] ?? 0;
               return (
                 <div
                   key={card.productId}
@@ -559,7 +706,8 @@ export const RipArena: React.FC<RipArenaProps> = ({
                       <span className="font-mono">
                         {dropChance > 0 ? (
                           <>
-                            Odds: <strong className="text-slate-200">{formatPct(dropChance)}</strong>
+                            {displayingPaidOdds ? 'Odds: ' : 'Free odds: '}
+                            <strong className="text-slate-200">{formatPct(dropChance)}</strong>
                           </>
                         ) : (
                           `#${card.number}`

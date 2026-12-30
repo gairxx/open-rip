@@ -3,7 +3,7 @@ import { readStore, sanitizeStoreForPublic, computeSetSolvencyMetrics, computeSt
 import { getConfig } from '../env.ts';
 import { PACK_ARTWORK_PRESETS, getPublicPlansList, sanitizeSlug, STORE_ACCENT_PRESETS } from '../plans.ts';
 import { getCardsForSet, getTcgplayerIntegrationMode, listPokemonSets, TCG_GAMES } from '../tcgplayer.ts';
-import { evaluateSetOddsAndSolvency } from '../solvency.ts';
+import { evaluateFreePlayShowcaseOdds, evaluateSetOddsAndSolvency } from '../solvency.ts';
 import { AppError, type AppEnv } from '../security.ts';
 import { resolveActiveStore } from './helpers.ts';
 
@@ -138,9 +138,11 @@ publicRoutes.get('/api/recent-pulls', async (c) => {
       ? snapshot.stores.find((s) => s.slug === storeSlug)
       : snapshot.stores.find((s) => s.id === FLAGSHIP_STORE_ID) || resolveActiveStore(snapshot);
     const usersById = new Map(snapshot.users.map((u) => [u.id, u]));
+    // Only show pulls that represent actual ownership (paid or claimed), never unclaimed Free Play rips.
+    const ownedPulls = snapshot.pulls.filter((p) => p.status !== 'unclaimed' && p.status !== 'revoked');
     const filtered = targetStore
-      ? snapshot.pulls.filter((p) => p.storeId === targetStore.id)
-      : snapshot.pulls;
+      ? ownedPulls.filter((p) => p.storeId === targetStore.id)
+      : ownedPulls;
     return filtered.slice(0, limit).map((p) => {
       const owner = usersById.get(p.userId);
       const rawName = (owner?.displayName || p.userEmail.split('@')[0] || 'Collector').trim();
@@ -159,6 +161,7 @@ publicRoutes.get('/api/recent-pulls', async (c) => {
         rarityLabel: p.card.rarityLabel,
         rarityTier: p.card.rarityTier,
         marketPriceCents: p.card.marketPriceCents,
+        pullKind: p.pullKind || 'paid',
         createdAt: p.createdAt,
       };
     });
@@ -200,7 +203,17 @@ publicRoutes.get('/api/sets/:groupId/cards', async (c) => {
       setSolvency.effectiveMaxPayoutCents,
       metrics.targetMaxEvCents
     );
-    return { odds };
+    const showcase = evaluateFreePlayShowcaseOdds(cards);
+    return {
+      odds,
+      freePlay: {
+        cardOdds: showcase.cardOdds,
+        odds: showcase.tierOdds,
+        expectedValueCents: showcase.expectedValueCents,
+        boostExponent: showcase.boostExponent,
+        eligibleCount: showcase.eligibleCards.length,
+      },
+    };
   });
   return c.json({
     set,
@@ -208,6 +221,8 @@ publicRoutes.get('/api/sets/:groupId/cards', async (c) => {
     cards,
     cardOdds: solvency.odds.cardOdds,
     odds: solvency.odds.tierOdds,
+    expectedValueCents: solvency.odds.expectedValueCents,
+    freePlay: solvency.freePlay,
   });
 });
 

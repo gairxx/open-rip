@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -17,6 +17,7 @@ import { VaultAndShipments } from './components/VaultAndShipments';
 import { apiRequest, formatUsd, isAbortError } from './lib/api';
 import type {
   AccentPreset,
+  FreePlayOddsData,
   PackArtworkPreset,
   PlanTier,
   PokemonCard,
@@ -104,6 +105,12 @@ function stripReturnParams(): void {
     'connect',
     'view',
     'store',
+    'purpose',
+    'storeSlug',
+    'storeId',
+    'store_id',
+    'groupId',
+    'pullId',
   ]) {
     if (params.has(key)) {
       params.delete(key);
@@ -121,6 +128,7 @@ function AppShell() {
   const [appView, setAppView] = useState<AppView>(initialUrl.view);
   const [activeStoreSlug, setActiveStoreSlug] = useState<string>(initialUrl.storeSlug);
   const [storeTab, setStoreTab] = useState<StoreTab>('arena');
+  const postLoadStoreTabRef = useRef<StoreTab | null>(null);
   const [sessionReady, setSessionReady] = useState(false);
 
   // SaaS platform metadata
@@ -149,6 +157,9 @@ function AppShell() {
   const [cards, setCards] = useState<PokemonCard[]>([]);
   const [cardOdds, setCardOdds] = useState<Record<number, number>>({});
   const [odds, setOdds] = useState<TierOddsSummary[]>([]);
+  const [freePlayOdds, setFreePlayOdds] = useState<FreePlayOddsData | null>(null);
+  const [paidExpectedValueCents, setPaidExpectedValueCents] = useState<number>(0);
+  const [playMode, setPlayMode] = useState<'paid' | 'free'>('paid');
   const [loadingSet, setLoadingSet] = useState<boolean>(true);
 
   // Rip stage state
@@ -160,7 +171,8 @@ function AppShell() {
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authModalTab, setAuthModalTab] = useState<'auth' | 'kyc'>('auth');
   const [stripeModalOpen, setStripeModalOpen] = useState<boolean>(false);
-  const [stripePurpose, setStripePurpose] = useState<'deposit' | 'single_rip'>('deposit');
+  const [stripePurpose, setStripePurpose] = useState<'deposit' | 'single_rip' | 'free_play_claim'>('deposit');
+  const [claimTargetPull, setClaimTargetPull] = useState<PullRecord | null>(null);
   const [inspectedLabel, setInspectedLabel] = useState<ShipmentOrder | null>(null);
   const [banner, setBanner] = useState<{ type: 'error' | 'info'; message: string } | null>(null);
   const [devMode, setDevMode] = useState<boolean>(false);
@@ -238,10 +250,14 @@ function AppShell() {
           cards: PokemonCard[];
           cardOdds: Record<number, number>;
           odds: TierOddsSummary[];
+          expectedValueCents?: number;
+          freePlay?: FreePlayOddsData;
         }>(`/api/sets/${groupId}/cards${qs}`, { signal });
         setCards(data.cards);
         setCardOdds(data.cardOdds || {});
         setOdds(data.odds);
+        setFreePlayOdds(data.freePlay || null);
+        setPaidExpectedValueCents(data.expectedValueCents ?? 0);
       } catch (err) {
         if (!isAbortError(err)) {
           setBanner({ type: 'error', message: (err as Error).message });
@@ -256,7 +272,9 @@ function AppShell() {
   const loadStorefront = useCallback(
     async (slug: string, signal?: AbortSignal) => {
       setActivePull(null);
-      setStoreTab('arena');
+      setPlayMode('paid');
+      setStoreTab(postLoadStoreTabRef.current || 'arena');
+      postLoadStoreTabRef.current = null;
       setLoadingSet(true);
       try {
         const res = await apiRequest<{ store: PublicStoreSummary; sets: PokemonSet[] }>(
@@ -304,71 +322,226 @@ function AppShell() {
       const stripeSessionId = params.get('stripe_session_id');
       const subscriptionSessionId = params.get('subscription_session_id');
       const canceled = params.get('stripe_canceled');
-      const connectReturned = params.get('connect') === 'returned';
-      if (!stripeSessionId && !subscriptionSessionId && !canceled && !connectReturned) return;
+      const canceledView = params.get('view');
+      const connectParam = params.get('connect');
+      const connectView = params.get('view');
+      const connectReturned = connectParam === 'returned';
+      const connectRefresh = connectParam === 'refresh';
+      if (
+        !stripeSessionId &&
+        !subscriptionSessionId &&
+        !canceled &&
+        !connectReturned &&
+        !connectRefresh
+      ) {
+        return;
+      }
+
+      const urlPurpose = params.get('purpose');
+      const urlStoreSlug = params.get('storeSlug') || undefined;
+      const urlStoreId = params.get('storeId') || undefined;
+      const urlStoreIdAlt = params.get('store_id') || undefined;
+      const urlGroupId = Number(params.get('groupId') || 0) || undefined;
+      const urlPullId = params.get('pullId') || undefined;
 
       stripReturnParams();
       if (canceled) {
+        const pendingCheckout = readSessionStorage<{
+          purpose?: string;
+          storeSlug?: string;
+          pullId?: string;
+        }>('gr_pending_checkout');
+        if (
+          pendingCheckout?.purpose === 'free_play_claim' &&
+          (urlStoreSlug || pendingCheckout.storeSlug)
+        ) {
+          navigateUrl('storefront', (urlStoreSlug || pendingCheckout.storeSlug)!);
+        } else {
+          navigateUrl(canceledView === 'studio' ? 'studio' : 'platform');
+        }
         setBanner({ type: 'info', message: 'Checkout canceled. No charge was made.' });
         return;
       }
+      if (connectRefresh) {
+        const isMerchantReturn = connectView === 'studio';
+        navigateUrl(isMerchantReturn ? 'studio' : 'platform');
+        try {
+          const res = await apiRequest<{
+            onboardingUrl: string | null;
+            payoutsEnabled: boolean;
+          }>('/api/stripe/connect', {
+            method: 'POST',
+            body: JSON.stringify({
+              returnView: isMerchantReturn ? 'studio' : 'vault',
+              preferRole: isMerchantReturn ? 'merchant' : 'collector',
+            }),
+            signal,
+          });
+          if (res.onboardingUrl) {
+            window.location.assign(res.onboardingUrl);
+            return;
+          }
+          setBanner({ type: 'info', message: 'Stripe Connect recipient transfers are active.' });
+        } catch (err) {
+          if (!isAbortError(err)) {
+            setBanner({ type: 'error', message: (err as Error).message });
+          }
+        }
+        return;
+      }
       if (connectReturned) {
-        setBanner({ type: 'info', message: 'Stripe Connect onboarding complete.' });
+        await refreshProfile(signal).catch(() => undefined);
+        const isMerchantReturn = connectView === 'studio';
+        navigateUrl(isMerchantReturn ? 'studio' : 'platform');
+        setBanner({
+          type: 'info',
+          message:
+            'Stripe Connect onboarding submitted. Once Stripe verifies your details and activates recipient transfers, queued payouts are sent automatically.',
+        });
         return;
       }
 
       if (stripeSessionId) {
         const pending = readSessionStorage<{
-          purpose: 'deposit' | 'single_rip';
+          purpose: 'deposit' | 'single_rip' | 'store_reserve' | 'free_play_claim';
           groupId?: number;
           storeSlug?: string;
+          storeId?: string;
+          pullId?: string;
         }>('gr_pending_checkout');
-        if (!session.collector) {
-          setBanner({
-            type: 'error',
-            message: 'Sign in as the collector who started checkout to complete this payment.',
-          });
-          return;
-        }
-        try {
-          if (pending?.purpose === 'single_rip') {
-            const res = await apiRequest<{ pull: PullRecord; user: UserProfile }>(
-              '/api/rip',
-              {
+        const purpose: 'deposit' | 'single_rip' | 'store_reserve' | 'free_play_claim' =
+          urlPurpose === 'single_rip' ||
+          urlPurpose === 'deposit' ||
+          urlPurpose === 'store_reserve' ||
+          urlPurpose === 'free_play_claim'
+            ? urlPurpose
+            : pending?.purpose || 'deposit';
+        const storeSlug = urlStoreSlug || pending?.storeSlug;
+        const groupId = urlGroupId || pending?.groupId || selectedGroupId;
+        const claimPullId = urlPullId || pending?.pullId;
+
+        if (purpose === 'free_play_claim') {
+          if (!session.collector || !claimPullId) {
+            setBanner({
+              type: 'error',
+              message:
+                !claimPullId
+                  ? 'Missing pull reference for this Free Play claim. Check My Vault — your payment is also reconciled automatically by Stripe.'
+                  : 'Sign in as the collector who started checkout to claim your Free Play card.',
+            });
+          } else {
+            try {
+              const res = await apiRequest<{
+                pull: PullRecord;
+                user?: UserProfile;
+                pending?: boolean;
+              }>(`/api/pulls/${claimPullId}/vault`, {
                 method: 'POST',
                 body: JSON.stringify({
-                  groupId: pending.groupId || selectedGroupId,
-                  storeSlug: pending.storeSlug,
                   paymentSource: 'stripe',
                   stripeSessionId,
                 }),
                 signal,
+              });
+              if (res.user) setUser(res.user);
+              setPulls((prev) => [
+                res.pull,
+                ...prev.filter((p) => p.id !== res.pull.id),
+              ]);
+              if (storeSlug) {
+                postLoadStoreTabRef.current = 'vault';
+                navigateUrl('storefront', storeSlug);
+                setStoreTab('vault');
+              } else {
+                navigateUrl('platform');
               }
-            );
-            setUser(res.user);
-            setActivePull(res.pull);
-            setPulls((prev) => [res.pull, ...prev]);
-            if (pending.storeSlug) navigateUrl('storefront', pending.storeSlug);
-            setBanner({ type: 'info', message: 'Payment verified — your pack is ready to reveal.' });
-          } else {
-            const res = await apiRequest<{ user: UserProfile }>(
-              '/api/stripe/confirm-deposit',
-              {
-                method: 'POST',
-                body: JSON.stringify({ sessionId: stripeSessionId }),
-                signal,
+              setBanner({
+                type: 'info',
+                message:
+                  res.pending || res.pull.status === 'unclaimed'
+                    ? `Stripe payment received for ${res.pull.card.name} — your claim is finalizing in the background and will appear in My Vault automatically.`
+                    : `Payment verified — ${res.pull.card.name} is claimed in your Vault and ready to ship!`,
+              });
+              void refreshRecentPulls(storeSlug);
+            } catch (err) {
+              if (!isAbortError(err)) {
+                setBanner({
+                  type: 'error',
+                  message: `Claim status: ${(err as Error).message} Check My Vault or contact support with your Stripe receipt if needed.`,
+                });
               }
-            );
-            setUser(res.user);
-            if (pending?.storeSlug) navigateUrl('storefront', pending.storeSlug);
-            setBanner({
-              type: 'info',
-              message: `Wallet credited. Current balance: ${formatUsd(res.user.balanceCents)}.`,
-            });
+            }
           }
-        } catch (err) {
-          if (!isAbortError(err)) {
-            setBanner({ type: 'error', message: (err as Error).message });
+        } else if (purpose === 'store_reserve') {
+          try {
+            await apiRequest('/api/stripe/confirm-deposit', {
+              method: 'POST',
+              body: JSON.stringify({
+                sessionId: stripeSessionId,
+                storeId: urlStoreId || pending?.storeId,
+                preferRole: 'merchant',
+              }),
+              signal,
+            });
+            navigateUrl('studio');
+            setBanner({ type: 'info', message: 'Reserve top-up verified and credited to your storefront treasury.' });
+          } catch (err) {
+            if (!isAbortError(err)) {
+              setBanner({ type: 'error', message: (err as Error).message });
+            }
+          }
+        } else {
+          if (!session.collector) {
+            setBanner({
+              type: 'error',
+              message: 'Sign in as the collector who started checkout to complete this payment.',
+            });
+            return;
+          }
+          try {
+            if (purpose === 'single_rip') {
+              const res = await apiRequest<{ pull: PullRecord; user: UserProfile }>(
+                '/api/rip',
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    groupId,
+                    storeSlug,
+                    paymentSource: 'stripe',
+                    stripeSessionId,
+                  }),
+                  signal,
+                }
+              );
+              setUser(res.user);
+              if (storeSlug) {
+                navigateUrl('storefront', storeSlug);
+              } else {
+                navigateUrl('platform');
+              }
+              setActivePull(res.pull);
+              setPulls((prev) => [res.pull, ...prev]);
+              setBanner({ type: 'info', message: 'Payment verified — your pack is ready to reveal.' });
+            } else {
+              const res = await apiRequest<{ user: UserProfile }>(
+                '/api/stripe/confirm-deposit',
+                {
+                  method: 'POST',
+                  body: JSON.stringify({ sessionId: stripeSessionId }),
+                  signal,
+                }
+              );
+              setUser(res.user);
+              if (storeSlug) navigateUrl('storefront', storeSlug);
+              setBanner({
+                type: 'info',
+                message: `Wallet credited. Current balance: ${formatUsd(res.user.balanceCents)}.`,
+              });
+            }
+          } catch (err) {
+            if (!isAbortError(err)) {
+              setBanner({ type: 'error', message: (err as Error).message });
+            }
           }
         }
       }
@@ -388,15 +561,19 @@ function AppShell() {
           return;
         }
         try {
-          await apiRequest('/api/merchant/subscription-session', {
+          const verified = await apiRequest<{
+            planTier?: PlanTier;
+            subscriptionId?: string;
+          }>('/api/merchant/subscription-session', {
             method: 'POST',
             body: JSON.stringify({
               sessionId: subscriptionSessionId,
-              planTier: pending?.planTier || 'starter',
+              planTier: pending?.planTier,
               userId: session.merchant.user?.id,
             }),
             signal,
           });
+          const planTier = verified.planTier || pending?.planTier || 'starter';
           if (pending?.intent === 'create_store' && pending.storePayload) {
             const created = await apiRequest<{ store: { slug: string } }>(
               '/api/merchant/stores',
@@ -404,6 +581,7 @@ function AppShell() {
                 method: 'POST',
                 body: JSON.stringify({
                   ...pending.storePayload,
+                  planTier,
                   subscriptionSessionId,
                 }),
                 signal,
@@ -415,24 +593,53 @@ function AppShell() {
             await apiRequest(`/api/merchant/stores/${pending.storeId}/plan`, {
               method: 'POST',
               body: JSON.stringify({
-                planTier: pending.planTier,
+                planTier,
                 subscriptionSessionId,
               }),
               signal,
             });
             navigateUrl('studio');
           } else {
+            // No local draft (e.g. another tab): store creation is idempotent and can also
+            // consume the pending_subscriptions row recorded by the Stripe webhook.
+            const storeId = urlStoreId || urlStoreIdAlt || pending?.storeId;
+            if (!storeId) {
+              try {
+                const created = await apiRequest<{ store: { slug: string }; duplicate?: boolean }>(
+                  '/api/merchant/stores',
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      name: 'My Rip Store',
+                      slug: `rip-${Math.random().toString(36).slice(2, 8)}`,
+                      tagline: 'Verified packs with instant buyback.',
+                      planTier,
+                      subscriptionSessionId,
+                      subscriptionId: verified.subscriptionId,
+                    }),
+                    signal,
+                  }
+                );
+                setMerchantUser(session.merchant.user);
+                navigateUrl('storefront', created.store.slug);
+                setBanner({ type: 'info', message: 'Subscription confirmed and storefront launched.' });
+                return;
+              } catch {
+                // Fall through to Merchant Studio where the merchant can launch manually.
+              }
+            }
             navigateUrl('studio');
           }
           setBanner({ type: 'info', message: 'Subscription confirmed and activated.' });
         } catch (err) {
           if (!isAbortError(err)) {
+            navigateUrl('studio');
             setBanner({ type: 'error', message: (err as Error).message });
           }
         }
       }
     },
-    [navigateUrl, selectedGroupId]
+    [navigateUrl, refreshProfile, refreshRecentPulls, selectedGroupId]
   );
 
   useEffect(() => {
@@ -529,7 +736,14 @@ function AppShell() {
   const handleSelectSet = (groupId: number) => {
     setSelectedGroupId(groupId);
     setActivePull(null);
+    setClaimTargetPull(null);
     loadSetCatalog(groupId, activeStore?.slug);
+  };
+
+  const handlePlayModeChange = (mode: 'paid' | 'free') => {
+    setPlayMode(mode);
+    setActivePull(null);
+    setClaimTargetPull(null);
   };
 
   const handleAuthenticated = async (loggedUser: UserProfile) => {
@@ -552,7 +766,7 @@ function AppShell() {
   };
 
   const executeRip = async (
-    paymentSource: 'wallet' | 'stripe',
+    paymentSource: 'wallet' | 'stripe' | 'free_play',
     stripeSessionId?: string
   ): Promise<PullRecord | null> => {
     if (!user) {
@@ -634,6 +848,81 @@ function AppShell() {
     }
   };
 
+  const handleClaimFreePlayWallet = async (pullId: string) => {
+    if (!user) {
+      setAuthModalTab('auth');
+      setAuthModalOpen(true);
+      return;
+    }
+    setResolvingAction(true);
+    setBanner(null);
+    try {
+      const res = await apiRequest<{ pull: PullRecord; user?: UserProfile }>(
+        `/api/pulls/${pullId}/vault`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ paymentSource: 'wallet' }),
+        }
+      );
+      if (res.user) setUser(res.user);
+      setPulls((prev) =>
+        prev.some((p) => p.id === pullId)
+          ? prev.map((p) => (p.id === pullId ? res.pull : p))
+          : [res.pull, ...prev]
+      );
+      setActivePull((prev) => (prev?.id === pullId ? res.pull : prev));
+      setBanner({
+        type: 'info',
+        message: `Claimed ${res.pull.card.name}! Paid ${formatUsd(res.pull.claimPriceCents ?? res.pull.card.marketPriceCents)} from wallet — card is now in My Vault and ready to ship.`,
+      });
+      refreshRecentPulls(activeStore?.slug);
+    } catch (err) {
+      setBanner({ type: 'error', message: (err as Error).message });
+    } finally {
+      setResolvingAction(false);
+    }
+  };
+
+  const handleOpenClaimStripe = (pull: PullRecord) => {
+    setClaimTargetPull(pull);
+    setStripePurpose('free_play_claim');
+    setStripeModalOpen(true);
+  };
+
+  const handleCompleteStripeClaim = async (stripeSessionId: string) => {
+    if (!claimTargetPull) {
+      throw new Error('No Free Play pull selected for this payment.');
+    }
+    const pullId = claimTargetPull.id;
+    const res = await apiRequest<{
+      pull: PullRecord;
+      user?: UserProfile;
+      pending?: boolean;
+    }>(`/api/pulls/${pullId}/vault`, {
+      method: 'POST',
+      body: JSON.stringify({
+        paymentSource: 'stripe',
+        stripeSessionId,
+      }),
+    });
+    if (res.user) setUser(res.user);
+    setPulls((prev) =>
+      prev.some((p) => p.id === pullId)
+        ? prev.map((p) => (p.id === pullId ? res.pull : p))
+        : [res.pull, ...prev]
+    );
+    setActivePull((prev) => (prev?.id === pullId ? res.pull : prev));
+    setClaimTargetPull(null);
+    setBanner({
+      type: 'info',
+      message:
+        res.pending || res.pull.status === 'unclaimed'
+          ? `Stripe payment received — your claim is finalizing and will appear in My Vault automatically.`
+          : `Payment verified — ${res.pull.card.name} is claimed in your Vault and ready to ship!`,
+    });
+    refreshRecentPulls(activeStore?.slug);
+  };
+
   const handleShipPull = async (pullId: string) => {
     if (!user) return;
     if (user.kycStatus !== 'verified') {
@@ -672,18 +961,23 @@ function AppShell() {
     }
   };
 
-  const handleWithdraw = async (amountCents: number, destinationLabel: string) => {
-    if (!user) return;
-    const res = await apiRequest<{ withdrawal: WithdrawalRequest; user: UserProfile }>(
-      '/api/withdrawals',
-      {
-        method: 'POST',
-        body: JSON.stringify({ amountCents, destinationLabel }),
-      }
-    );
+  const handleWithdraw = async (
+    amountCents: number,
+    destinationLabel: string
+  ): Promise<{ withdrawal: WithdrawalRequest; pending?: boolean }> => {
+    if (!user) throw new Error('Sign in to withdraw funds.');
+    const res = await apiRequest<{
+      withdrawal: WithdrawalRequest;
+      user: UserProfile;
+      pending?: boolean;
+    }>('/api/withdrawals', {
+      method: 'POST',
+      body: JSON.stringify({ amountCents, destinationLabel }),
+    });
     setUser(res.user);
     setWithdrawals((prev) => [res.withdrawal, ...prev]);
     loadSetCatalog(selectedGroupId, activeStore?.slug);
+    return { withdrawal: res.withdrawal, pending: res.pending };
   };
 
   const handleSaveAddress = async (address: ShippingAddress) => {
@@ -1034,6 +1328,15 @@ function AppShell() {
             cards={cards}
             cardOdds={cardOdds}
             odds={odds}
+            freePlayOdds={freePlayOdds}
+            paidExpectedValueCents={paidExpectedValueCents}
+            playMode={playMode}
+            onPlayModeChange={handlePlayModeChange}
+            onRipFreePlay={() => executeRip('free_play')}
+            onClaimFreePlayWallet={(pullId) => {
+              void handleClaimFreePlayWallet(pullId);
+            }}
+            onClaimFreePlayStripe={handleOpenClaimStripe}
             recentPulls={recentPulls}
             loadingSet={loadingSet}
             user={user}
@@ -1083,8 +1386,13 @@ function AppShell() {
               setStripeModalOpen(true);
             }}
             onWithdraw={handleWithdraw}
+            onRefreshProfile={() => refreshProfile()}
             onSellPull={handleSellPull}
             onShipPull={handleShipPull}
+            onClaimFreePlayWallet={(pullId) => {
+              void handleClaimFreePlayWallet(pullId);
+            }}
+            onClaimFreePlayStripe={handleOpenClaimStripe}
             onSaveAddress={handleSaveAddress}
             onInspectLabel={(s) => setInspectedLabel(s)}
             testCreditsEnabled={testCreditsEnabled}
@@ -1156,12 +1464,26 @@ function AppShell() {
       {user && (
         <StripeCheckoutModal
           isOpen={stripeModalOpen}
-          onClose={() => setStripeModalOpen(false)}
+          onClose={() => {
+            setStripeModalOpen(false);
+            setClaimTargetPull(null);
+          }}
           purpose={stripePurpose}
-          groupId={selectedGroupId}
+          groupId={
+            stripePurpose === 'free_play_claim' && claimTargetPull
+              ? claimTargetPull.groupId
+              : selectedGroupId
+          }
           setName={selectedSetName}
           storeSlug={activeStore?.slug}
           packPriceCents={storePackPrice}
+          pullId={stripePurpose === 'free_play_claim' ? claimTargetPull?.id : undefined}
+          claimAmountCents={
+            claimTargetPull
+              ? (claimTargetPull.claimPriceCents ?? claimTargetPull.card.marketPriceCents)
+              : undefined
+          }
+          claimCardName={claimTargetPull?.card.name}
           onSuccessDeposit={(updatedUser) => {
             setUser(updatedUser);
             loadSetCatalog(selectedGroupId, activeStore?.slug);
@@ -1173,6 +1495,7 @@ function AppShell() {
           onCompleteStripeRip={async (stripeSessionId) => {
             await executeRip('stripe', stripeSessionId);
           }}
+          onCompleteStripeClaim={handleCompleteStripeClaim}
           testCreditsEnabled={testCreditsEnabled}
           onMintTestCredit={handleMintTestCredit}
         />

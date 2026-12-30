@@ -52,7 +52,6 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
     packArtworkPresets[0]?.url || '/assets/aistudio/rips_pack_cutout.png'
   );
   const [packPriceDollars, setPackPriceDollars] = useState('1.00');
-  const [initialReserveDollars, setInitialReserveDollars] = useState('1000');
   const [enabledSetIds, setEnabledSetIds] = useState<number[]>([23237, 23213, 22937]);
   const [setGameFilter, setSetGameFilter] = useState<'all' | TcgGameId>('all');
 
@@ -60,6 +59,12 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
     sessionId: string;
     planName: string;
     monthlyPriceCents: number;
+  } | null>(null);
+  // Persisted across retries so creating the store after checkout never double-charges.
+  const [checkoutDraft, setCheckoutDraft] = useState<{
+    sessionId: string;
+    subscriptionId?: string;
+    planTier: PlanTier;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +78,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
       }
       setError(null);
       setPendingSession(null);
+      setCheckoutDraft(null);
     }
   }, [isOpen, initialPlanTier, plans]);
 
@@ -92,14 +98,11 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
     });
   };
 
-  const launchStoreWithSession = async (sessionId: string) => {
+  const launchStoreWithSession = async (sessionId: string, subscriptionId?: string) => {
     const isAffiliate = planTier === 'free';
     const packPriceCents = isAffiliate
       ? 100
       : Math.max(100, Math.min(5000, Math.round(Number(packPriceDollars || 1) * 100)));
-    const initialReserveCents = isAffiliate
-      ? 100000
-      : Math.max(25000, Math.round(Number(initialReserveDollars || 1000) * 100));
     const maxSets = selectedPlan?.maxSetsPerStore || 2;
 
     const res = await apiRequest<{ store: MerchantStore }>('/api/merchant/stores', {
@@ -112,9 +115,9 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
         accentColor,
         packArtworkUrl,
         packPriceCents,
-        initialReserveCents,
         enabledSetIds: enabledSetIds.slice(0, maxSets),
-        subscriptionSessionId: sessionId,
+        ...(sessionId ? { subscriptionSessionId: sessionId } : {}),
+        ...(subscriptionId ? { subscriptionId } : {}),
       }),
     });
 
@@ -142,6 +145,17 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
     setLoading(true);
     setError(null);
     try {
+      if (planTier === 'free') {
+        await launchStoreWithSession('free_instant');
+        return;
+      }
+
+      // Reuse an already-paid session for this plan tier on retry so we never create a 2nd subscription.
+      if (checkoutDraft && checkoutDraft.planTier === planTier) {
+        await launchStoreWithSession(checkoutDraft.sessionId, checkoutDraft.subscriptionId);
+        return;
+      }
+
       const res = await apiRequest<{
         mode: 'live_stripe' | 'preview_checkout' | 'free_plan';
         sessionId: string;
@@ -165,10 +179,6 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
           100,
           Math.min(5000, Math.round(Number(packPriceDollars || 1) * 100))
         );
-        const initialReserveCents = Math.max(
-          25000,
-          Math.round(Number(initialReserveDollars || 1000) * 100)
-        );
         try {
           sessionStorage.setItem(
             'gr_pending_subscription',
@@ -184,7 +194,6 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                 accentColor,
                 packArtworkUrl,
                 packPriceCents,
-                initialReserveCents,
                 enabledSetIds: enabledSetIds.slice(0, selectedPlan?.maxSetsPerStore || 2),
               },
             })
@@ -341,8 +350,8 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
+            <div className="space-y-4">
+              <div className="space-y-1.5 sm:max-w-xs">
                 <label className="block text-xs font-medium text-slate-300">
                   Pack Price (USD){' '}
                   {planTier === 'free' && (
@@ -360,25 +369,11 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                   className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
                 />
               </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-300">
-                  Starting Reserve Pool (USD){' '}
-                  {planTier === 'free' && (
-                    <span className="text-slate-500 font-normal">(platform-funded)</span>
-                  )}
-                </label>
-                <input
-                  type="number"
-                  min="250"
-                  max="100000"
-                  step="50"
-                  disabled={planTier === 'free'}
-                  value={planTier === 'free' ? '1000' : initialReserveDollars}
-                  onChange={(e) => setInitialReserveDollars(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090C12] border border-slate-800 focus:border-rose-500 disabled:opacity-50 text-sm font-mono text-slate-100 outline-none tabular-nums"
-                />
-              </div>
+              {planTier !== 'free' && (
+                <p className="text-[11px] text-slate-400 leading-relaxed bg-[#090C12] border border-slate-800 rounded-lg p-3">
+                  Your net share ({selectedPlan ? (100 - selectedPlan.platformFeePct).toFixed(2) : '96'}%) from paid rips automatically accumulates in your storefront reserve to cover buybacks and fulfillment. You can also top up reserves anytime via Stripe Checkout in Merchant Studio → Liquidity. Surplus above liabilities is paid out to your Stripe Connect account.
+                </p>
+              )}
             </div>
 
             {/* Accent Color & Pack Art */}
@@ -540,8 +535,7 @@ export const CreateStoreModal: React.FC<CreateStoreModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 pt-2 border-t border-slate-800">
-                Stripe Preview Billing is active. Add <code className="font-mono">STRIPE_SECRET_KEY</code>{' '}
-                in Secrets to process live recurring charges.
+                Preview billing session created (DEV_MODE is enabled). In production, Stripe Checkout handles recurring subscription billing on GrailRip&apos;s platform account.
               </p>
             </div>
 

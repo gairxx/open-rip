@@ -9,3 +9,9 @@ coverage/
 .dev.vars
 .cloudflare/
 .wrangler/
+.tools/
+.agents/
+.playwright-mcp/
+
+# Local agent skills lockfile (installed skills in .agents/ are gitignored)
+skills-lock.json

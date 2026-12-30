@@ -199,3 +199,113 @@ export function drawFairSolvencyCard(
     cardProbability: evaluation.cardOdds[selectedCard.productId] ?? 0,
   };
 }
+
+/**
+ * Free Play showcase odds: a genuine positive-value-weighted distribution over in-stock cards.
+ * Unlike paid packs (inverse market-value weights damped to solvency EV targets), Free Play weights
+ * each card by (marketPriceCents + 25)^beta so higher-value chase cards are drawn far more often.
+ * These are real cards with real TCGplayer market prices and real pull probabilities — no simulated
+ * prices, and Free Play odds are never used for paid packs. Claiming a card requires paying its
+ * locked market value, so Free Play pulls never draw down store reserves unless paid for.
+ */
+export const FREE_PLAY_BOOST_EXPONENT = 1.5;
+
+export interface FreePlayOddsEvaluation {
+  eligibleCards: PokemonCard[];
+  cardOdds: Record<number, number>;
+  tierOdds: TierOddsSummary[];
+  expectedValueCents: number;
+  maxPoolPriceCents: number;
+  totalPoolCount: number;
+  boostExponent: number;
+  exactProbs: number[];
+}
+
+function computeFreePlayDistribution(eligibleCards: PokemonCard[]) {
+  const weights = eligibleCards.map((c) =>
+    Math.pow(Math.max(1, c.marketPriceCents) + 25, FREE_PLAY_BOOST_EXPONENT)
+  );
+  const weightSum = weights.reduce((s, w) => s + w, 0);
+  const probs = weights.map((w) => (weightSum > 0 ? w / weightSum : 0));
+  const evCents = probs.reduce(
+    (sum, p, idx) => sum + p * eligibleCards[idx].marketPriceCents,
+    0
+  );
+  return { probs, evCents };
+}
+
+export function evaluateFreePlayShowcaseOdds(cards: PokemonCard[]): FreePlayOddsEvaluation {
+  const eligibleCards = cards.filter((c) => c.inStock && c.marketPriceCents > 0);
+  const cardOdds: Record<number, number> = {};
+  for (const c of cards) cardOdds[c.productId] = 0;
+
+  const { probs, evCents } = computeFreePlayDistribution(eligibleCards);
+  eligibleCards.forEach((c, idx) => {
+    cardOdds[c.productId] = Number(probs[idx].toFixed(6));
+  });
+
+  const tierOdds: TierOddsSummary[] = TIER_ORDER.map((tier) => {
+    const tierCards = eligibleCards.filter((c) => c.rarityTier === tier);
+    const tierProb = eligibleCards.reduce(
+      (sum, c, idx) => (c.rarityTier === tier ? sum + probs[idx] : sum),
+      0
+    );
+    const avgPrice =
+      tierCards.length > 0
+        ? Math.round(tierCards.reduce((s, c) => s + c.marketPriceCents, 0) / tierCards.length)
+        : 0;
+
+    return {
+      tier,
+      label: TIER_LABELS[tier],
+      probability: Number(tierProb.toFixed(5)),
+      eligibleCount: tierCards.length,
+      gatedCount: 0,
+      avgPriceCents: avgPrice,
+      maxPriceCents:
+        tierCards.length > 0 ? Math.max(...tierCards.map((c) => c.marketPriceCents)) : 0,
+    };
+  });
+
+  return {
+    eligibleCards,
+    cardOdds,
+    tierOdds,
+    expectedValueCents: Math.round(evCents),
+    maxPoolPriceCents: eligibleCards.length > 0 ? Math.max(...eligibleCards.map((c) => c.marketPriceCents)) : 0,
+    totalPoolCount: cards.length,
+    boostExponent: FREE_PLAY_BOOST_EXPONENT,
+    exactProbs: probs,
+  };
+}
+
+export function drawFreePlayShowcaseCard(cards: PokemonCard[]): {
+  card: PokemonCard;
+  evaluation: FreePlayOddsEvaluation;
+  cardProbability: number;
+} {
+  const evaluation = evaluateFreePlayShowcaseOdds(cards);
+  if (evaluation.eligibleCards.length === 0) {
+    throw new Error('FREE_PLAY_POOL_EMPTY');
+  }
+
+  const bytes = new Uint32Array(1);
+  crypto.getRandomValues(bytes);
+  const roll = (bytes[0] >>> 8) / 0x1000000;
+  let cumulative = 0;
+  let selectedIdx = evaluation.eligibleCards.length - 1;
+
+  for (let i = 0; i < evaluation.eligibleCards.length; i++) {
+    cumulative += evaluation.exactProbs[i] ?? 0;
+    if (roll <= cumulative) {
+      selectedIdx = i;
+      break;
+    }
+  }
+
+  return {
+    card: evaluation.eligibleCards[selectedIdx],
+    evaluation,
+    cardProbability: evaluation.exactProbs[selectedIdx] ?? 0,
+  };
+}

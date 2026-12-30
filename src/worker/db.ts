@@ -2,7 +2,9 @@ import { randomId } from './auth.ts';
 import type {
   LedgerEntry,
   LiquidityPool,
+  MerchantPayout,
   MonthlyMetric,
+  PendingSubscription,
   PromoCode,
   PullRecord,
   RipStore,
@@ -46,6 +48,7 @@ function mapUser(row: Record<string, unknown>): User {
     passwordHash: String(row.password_hash),
     role: row.role as User['role'],
     balanceCents: Number(row.balance_cents),
+    clawbackDebtCents: Number(row.clawback_debt_cents || 0),
     kycStatus: row.kyc_status as User['kycStatus'],
     kycSubmittedAt: (row.kyc_submitted_at as string) || undefined,
     kycDocumentType: (row.kyc_document_type as string) || undefined,
@@ -106,6 +109,8 @@ function mapStore(row: Record<string, unknown>): RipStore {
     planTier: row.plan_tier as RipStore['planTier'],
     subscriptionStatus: row.subscription_status as RipStore['subscriptionStatus'],
     stripeSubscriptionId: (row.stripe_subscription_id as string) || undefined,
+    checkoutSessionId: (row.checkout_session_id as string) || undefined,
+    cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
     currentPeriodEnd: String(row.current_period_end),
     liquidity: {
       treasuryReserveCents: Number(row.treasury_reserve_cents),
@@ -119,9 +124,9 @@ function mapStore(row: Record<string, unknown>): RipStore {
     monthlyHistory: [],
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
-    stripeSecretKey: String(row.stripe_secret_key || ''),
-    stripeWebhookSecret: String(row.stripe_webhook_secret || ''),
-    stripePublishableKey: String(row.stripe_publishable_key || ''),
+    stripeSecretKey: '',
+    stripeWebhookSecret: '',
+    stripePublishableKey: '',
     supportEmail: String(row.support_email || ''),
     heroBadge: String(row.hero_badge || ''),
     seoTitle: String(row.seo_title || ''),
@@ -145,6 +150,9 @@ function mapPull(row: Record<string, unknown>): PullRecord {
     card: parseJson(row.card_json as string, {} as PullRecord['card']),
     packCostCents: Number(row.pack_cost_cents),
     paymentSource: row.payment_source as PullRecord['paymentSource'],
+    pullKind: row.pull_kind === 'free_play' ? 'free_play' : 'paid',
+    claimPriceCents: row.claim_price_cents === null || row.claim_price_cents === undefined ? undefined : Number(row.claim_price_cents),
+    claimedAt: (row.claimed_at as string) || undefined,
     stripePaymentId: (row.stripe_payment_id as string) || undefined,
     status: row.status as PullRecord['status'],
     maxAffordableAtPullCents: Number(row.max_affordable_at_pull_cents),
@@ -201,9 +209,44 @@ function mapWithdrawal(row: Record<string, unknown>): WithdrawalRequest {
     userEmail: String(row.user_email),
     amountCents: Number(row.amount_cents),
     destinationLabel: String(row.destination_label),
-    stripeTransferId: String(row.stripe_transfer_id),
+    stripeTransferId: (row.stripe_transfer_id as string) || '',
     status: row.status as WithdrawalRequest['status'],
+    failureReason: (row.failure_reason as string) || undefined,
     createdAt: String(row.created_at),
+    updatedAt: (row.updated_at as string) || String(row.created_at),
+  };
+}
+
+function mapMerchantPayout(row: Record<string, unknown>): MerchantPayout {
+  return {
+    id: String(row.id),
+    storeId: String(row.store_id),
+    ownerId: String(row.owner_id),
+    amountCents: Number(row.amount_cents),
+    status: row.status as MerchantPayout['status'],
+    stripeTransferId: String(row.stripe_transfer_id || ''),
+    idempotencyKey: String(row.idempotency_key),
+    referenceId: String(row.reference_id || ''),
+    failureReason: String(row.failure_reason || ''),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function mapPendingSubscription(row: Record<string, unknown>): PendingSubscription {
+  return {
+    subscriptionId: String(row.subscription_id),
+    sessionId: String(row.session_id),
+    userId: String(row.user_id),
+    planTier: row.plan_tier as PendingSubscription['planTier'],
+    status: String(row.status),
+    amountCents: Number(row.amount_cents || 0),
+    stripeInvoiceId: String(row.stripe_invoice_id || ''),
+    currentPeriodEnd: String(row.current_period_end || ''),
+    cancelAtPeriodEnd: Boolean(row.cancel_at_period_end),
+    storeId: (row.store_id as string) || undefined,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
   };
 }
 
@@ -234,7 +277,7 @@ function mapMonthly(row: Record<string, unknown>): MonthlyMetric {
 
 /** Loads a consistent relational snapshot from D1 for domain computations. */
 export async function loadSnapshot(db: D1Database): Promise<StoreData> {
-  const [configRows, userRows, storeRows, monthlyRows, invoiceRows, pullRows, shipmentRows, withdrawalRows, ledgerRows, pageRows, promoRows] =
+  const [configRows, userRows, storeRows, monthlyRows, invoiceRows, pullRows, shipmentRows, withdrawalRows, ledgerRows, pageRows, promoRows, payoutRows, pendingSubRows] =
     await Promise.all([
       db.prepare('SELECT key, value FROM kv_config').all<{ key: string; value: string }>(),
       db.prepare('SELECT * FROM users ORDER BY created_at DESC').all<Record<string, unknown>>(),
@@ -247,6 +290,8 @@ export async function loadSnapshot(db: D1Database): Promise<StoreData> {
       db.prepare('SELECT * FROM ledger ORDER BY created_at DESC').all<Record<string, unknown>>(),
       db.prepare('SELECT * FROM store_pages ORDER BY sort_order ASC, created_at ASC').all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
       db.prepare('SELECT * FROM promo_codes ORDER BY created_at DESC').all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
+      db.prepare('SELECT * FROM merchant_payouts ORDER BY created_at ASC').all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
+      db.prepare('SELECT * FROM pending_subscriptions ORDER BY created_at DESC').all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
     ]);
 
   const config = new Map((configRows.results || []).map((r) => [r.key, r.value]));
@@ -286,6 +331,8 @@ export async function loadSnapshot(db: D1Database): Promise<StoreData> {
     pulls: (pullRows.results || []).map(mapPull),
     shipments: (shipmentRows.results || []).map(mapShipment),
     withdrawals: (withdrawalRows.results || []).map(mapWithdrawal),
+    merchantPayouts: ((payoutRows as { results?: Record<string, unknown>[] }).results || []).map(mapMerchantPayout),
+    pendingSubscriptions: ((pendingSubRows as { results?: Record<string, unknown>[] }).results || []).map(mapPendingSubscription),
     ledger: (ledgerRows.results || []).map(mapLedger),
     monthlyHistory: parseJson<MonthlyMetric[]>(config.get('platform_monthly_history'), []),
     liquidity: parseJson<LiquidityPool>(config.get('platform_liquidity'), { ...DEFAULT_LIQUIDITY }),
@@ -325,8 +372,8 @@ function userStmt(db: D1Database, u: User): Statement {
     .prepare(
       `INSERT INTO users (id, email, display_name, password_hash, role, balance_cents, kyc_status,
        kyc_submitted_at, kyc_document_type, kyc_document_last4, kyc_notes, shipping_address_json,
-       stripe_connect_account_id, connect_payouts_enabled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       stripe_connect_account_id, connect_payouts_enabled, clawback_debt_cents, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
        email=excluded.email, display_name=excluded.display_name, password_hash=excluded.password_hash,
        role=excluded.role, balance_cents=excluded.balance_cents, kyc_status=excluded.kyc_status,
@@ -334,13 +381,14 @@ function userStmt(db: D1Database, u: User): Statement {
        kyc_document_last4=excluded.kyc_document_last4, kyc_notes=excluded.kyc_notes,
        shipping_address_json=excluded.shipping_address_json,
        stripe_connect_account_id=excluded.stripe_connect_account_id,
-       connect_payouts_enabled=excluded.connect_payouts_enabled`
+       connect_payouts_enabled=excluded.connect_payouts_enabled,
+       clawback_debt_cents=excluded.clawback_debt_cents`
     )
     .bind(
       u.id, u.email, u.displayName, u.passwordHash, u.role, u.balanceCents, u.kycStatus,
       u.kycSubmittedAt ?? null, u.kycDocumentType ?? null, u.kycDocumentLast4 ?? null,
       u.kycNotes ?? null, u.shippingAddress ? JSON.stringify(u.shippingAddress) : null,
-      u.stripeConnectAccountId ?? '', u.connectPayoutsEnabled ? 1 : 0, u.createdAt
+      u.stripeConnectAccountId ?? '', u.connectPayoutsEnabled ? 1 : 0, u.clawbackDebtCents || 0, u.createdAt
     );
 }
 
@@ -349,38 +397,40 @@ function storeStmt(db: D1Database, s: RipStore): Statement {
     .prepare(
       `INSERT INTO stores (id, slug, owner_id, name, tagline, accent_color, pack_artwork_url,
        pack_price_cents, enabled_set_ids_json, custom_domain, status, plan_tier, subscription_status,
-       stripe_subscription_id, current_period_end, treasury_reserve_cents, safety_buffer_cents,
+       stripe_subscription_id, checkout_session_id, current_period_end, treasury_reserve_cents, safety_buffer_cents,
        target_max_ev_cents, total_revenue_cents, total_payouts_cents, total_fulfillment_spend_cents,
        liquidity_updated_at, created_at, updated_at,
        stripe_secret_key, stripe_webhook_secret, stripe_publishable_key, support_email,
-       hero_badge, seo_title, seo_description, tracking_ga_id, tracking_meta_pixel_id, tracking_tiktok_pixel_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       hero_badge, seo_title, seo_description, tracking_ga_id, tracking_meta_pixel_id, tracking_tiktok_pixel_id,
+       cancel_at_period_end)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
        slug=excluded.slug, owner_id=excluded.owner_id, name=excluded.name, tagline=excluded.tagline,
        accent_color=excluded.accent_color, pack_artwork_url=excluded.pack_artwork_url,
        pack_price_cents=excluded.pack_price_cents, enabled_set_ids_json=excluded.enabled_set_ids_json,
        custom_domain=excluded.custom_domain, status=excluded.status, plan_tier=excluded.plan_tier,
        subscription_status=excluded.subscription_status, stripe_subscription_id=excluded.stripe_subscription_id,
+       checkout_session_id=excluded.checkout_session_id,
        current_period_end=excluded.current_period_end, treasury_reserve_cents=excluded.treasury_reserve_cents,
        safety_buffer_cents=excluded.safety_buffer_cents, target_max_ev_cents=excluded.target_max_ev_cents,
        total_revenue_cents=excluded.total_revenue_cents, total_payouts_cents=excluded.total_payouts_cents,
        total_fulfillment_spend_cents=excluded.total_fulfillment_spend_cents,
        liquidity_updated_at=excluded.liquidity_updated_at, updated_at=excluded.updated_at,
-       stripe_secret_key=excluded.stripe_secret_key, stripe_webhook_secret=excluded.stripe_webhook_secret,
-       stripe_publishable_key=excluded.stripe_publishable_key, support_email=excluded.support_email,
+       stripe_secret_key='', stripe_webhook_secret='', stripe_publishable_key='', support_email=excluded.support_email,
        hero_badge=excluded.hero_badge, seo_title=excluded.seo_title, seo_description=excluded.seo_description,
        tracking_ga_id=excluded.tracking_ga_id, tracking_meta_pixel_id=excluded.tracking_meta_pixel_id,
-       tracking_tiktok_pixel_id=excluded.tracking_tiktok_pixel_id`
+       tracking_tiktok_pixel_id=excluded.tracking_tiktok_pixel_id, cancel_at_period_end=excluded.cancel_at_period_end`
     )
     .bind(
       s.id, s.slug, s.ownerId, s.name, s.tagline, s.accentColor, s.packArtworkUrl,
       s.packPriceCents, JSON.stringify(s.enabledSetIds), s.customDomain || '', s.status,
-      s.planTier, s.subscriptionStatus, s.stripeSubscriptionId || '', s.currentPeriodEnd,
+      s.planTier, s.subscriptionStatus, s.stripeSubscriptionId || '', s.checkoutSessionId || '', s.currentPeriodEnd,
       s.liquidity.treasuryReserveCents, s.liquidity.safetyBufferCents, s.liquidity.targetMaxEvCents,
       s.liquidity.totalRevenueCents, s.liquidity.totalPayoutsCents, s.liquidity.totalFulfillmentSpendCents,
       s.liquidity.lastUpdatedAt, s.createdAt, s.updatedAt,
-      s.stripeSecretKey || '', s.stripeWebhookSecret || '', s.stripePublishableKey || '', s.supportEmail || '',
-      s.heroBadge || '', s.seoTitle || '', s.seoDescription || '', s.trackingGaId || '', s.trackingMetaPixelId || '', s.trackingTiktokPixelId || ''
+      '', '', '', s.supportEmail || '',
+      s.heroBadge || '', s.seoTitle || '', s.seoDescription || '', s.trackingGaId || '', s.trackingMetaPixelId || '', s.trackingTiktokPixelId || '',
+      s.cancelAtPeriodEnd ? 1 : 0
     );
 }
 
@@ -389,17 +439,22 @@ function pullStmt(db: D1Database, p: PullRecord): Statement {
     .prepare(
       `INSERT INTO pulls (id, store_id, user_id, user_email, group_id, set_name, card_json,
        pack_cost_cents, payment_source, stripe_payment_id, status, max_affordable_at_pull_cents,
-       expected_value_at_pull_cents, fair_odds_probability, created_at, resolved_at, shipment_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       expected_value_at_pull_cents, fair_odds_probability, created_at, resolved_at, shipment_id,
+       pull_kind, claim_price_cents, claimed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
        status=excluded.status, resolved_at=excluded.resolved_at, shipment_id=excluded.shipment_id,
-       card_json=excluded.card_json`
+       card_json=excluded.card_json, payment_source=excluded.payment_source,
+       stripe_payment_id=excluded.stripe_payment_id, pack_cost_cents=excluded.pack_cost_cents,
+       pull_kind=excluded.pull_kind, claim_price_cents=excluded.claim_price_cents,
+       claimed_at=excluded.claimed_at`
     )
     .bind(
       p.id, p.storeId, p.userId, p.userEmail, p.groupId, p.setName, JSON.stringify(p.card),
       p.packCostCents, p.paymentSource, p.stripePaymentId ?? null, p.status,
       p.maxAffordableAtPullCents, p.expectedValueAtPullCents, p.fairOddsProbability,
-      p.createdAt, p.resolvedAt ?? null, p.shipmentId ?? null
+      p.createdAt, p.resolvedAt ?? null, p.shipmentId ?? null,
+      p.pullKind || 'paid', p.claimPriceCents ?? null, p.claimedAt ?? null
     );
 }
 
@@ -461,11 +516,53 @@ function withdrawalStmt(db: D1Database, w: WithdrawalRequest): Statement {
   return db
     .prepare(
       `INSERT INTO withdrawals (id, user_id, user_email, amount_cents, destination_label,
-       stripe_transfer_id, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET status=excluded.status`
+       stripe_transfer_id, status, failure_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+       stripe_transfer_id=excluded.stripe_transfer_id, status=excluded.status,
+       failure_reason=excluded.failure_reason, updated_at=excluded.updated_at`
     )
-    .bind(w.id, w.userId, w.userEmail, w.amountCents, w.destinationLabel, w.stripeTransferId, w.status, w.createdAt);
+    .bind(
+      w.id, w.userId, w.userEmail, w.amountCents, w.destinationLabel,
+      w.stripeTransferId || null, w.status, w.failureReason ?? null,
+      w.createdAt, w.updatedAt ?? w.createdAt
+    );
+}
+
+function merchantPayoutStmt(db: D1Database, p: MerchantPayout): Statement {
+  return db
+    .prepare(
+      `INSERT INTO merchant_payouts (id, store_id, owner_id, amount_cents, status,
+       stripe_transfer_id, idempotency_key, reference_id, failure_reason, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+       status=excluded.status, stripe_transfer_id=excluded.stripe_transfer_id,
+       idempotency_key=excluded.idempotency_key, reference_id=excluded.reference_id,
+       failure_reason=excluded.failure_reason, updated_at=excluded.updated_at`
+    )
+    .bind(
+      p.id, p.storeId, p.ownerId, p.amountCents, p.status,
+      p.stripeTransferId || '', p.idempotencyKey, p.referenceId || '',
+      p.failureReason || '', p.createdAt, p.updatedAt
+    );
+}
+
+function pendingSubscriptionStmt(db: D1Database, ps: PendingSubscription): Statement {
+  return db
+    .prepare(
+      `INSERT INTO pending_subscriptions (subscription_id, session_id, user_id, plan_tier, status,
+       amount_cents, stripe_invoice_id, current_period_end, cancel_at_period_end, store_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(subscription_id) DO UPDATE SET
+       plan_tier=excluded.plan_tier, status=excluded.status, amount_cents=excluded.amount_cents,
+       stripe_invoice_id=excluded.stripe_invoice_id, current_period_end=excluded.current_period_end,
+       cancel_at_period_end=excluded.cancel_at_period_end, store_id=excluded.store_id, updated_at=excluded.updated_at`
+    )
+    .bind(
+      ps.subscriptionId, ps.sessionId, ps.userId, ps.planTier, ps.status,
+      ps.amountCents, ps.stripeInvoiceId || '', ps.currentPeriodEnd || '',
+      ps.cancelAtPeriodEnd ? 1 : 0, ps.storeId ?? null, ps.createdAt, ps.updatedAt
+    );
 }
 
 function ledgerStmt(db: D1Database, l: LedgerEntry): Statement {
@@ -553,6 +650,12 @@ function buildDiffBatch(db: D1Database, before: StoreData, after: StoreData): St
   diff(before.withdrawals, after.withdrawals, (x) => x.id, (x) => withdrawalStmt(db, x), (x) =>
     db.prepare('DELETE FROM withdrawals WHERE id = ?').bind(x.id)
   );
+  diff(before.merchantPayouts, after.merchantPayouts, (x) => x.id, (x) => merchantPayoutStmt(db, x), (x) =>
+    db.prepare('DELETE FROM merchant_payouts WHERE id = ?').bind(x.id)
+  );
+  diff(before.pendingSubscriptions, after.pendingSubscriptions, (x) => x.subscriptionId, (x) => pendingSubscriptionStmt(db, x), (x) =>
+    db.prepare('DELETE FROM pending_subscriptions WHERE subscription_id = ?').bind(x.subscriptionId)
+  );
   diff(before.ledger, after.ledger, (x) => x.id, (x) => ledgerStmt(db, x), (x) =>
     db.prepare('DELETE FROM ledger WHERE id = ?').bind(x.id)
   );
@@ -615,7 +718,10 @@ export function computePlatformSolvencyMetrics(store: StoreData) {
   const pendingWithdrawalsCents = store.withdrawals
     .filter((w) => w.status === 'processing')
     .reduce((sum, w) => sum + w.amountCents, 0);
-  const totalLiabilitiesCents = totalUserWalletsCents + pendingWithdrawalsCents;
+  const earmarkedStoreReservesCents = store.stores
+    .filter((s) => s.id !== FLAGSHIP_STORE_ID)
+    .reduce((sum, s) => sum + Math.max(0, s.liquidity.treasuryReserveCents), 0);
+  const totalLiabilitiesCents = totalUserWalletsCents + pendingWithdrawalsCents + earmarkedStoreReservesCents;
   const headroomCents = Math.max(
     0,
     store.liquidity.treasuryReserveCents - totalLiabilitiesCents - store.liquidity.safetyBufferCents
@@ -625,6 +731,7 @@ export function computePlatformSolvencyMetrics(store: StoreData) {
     safetyBufferCents: store.liquidity.safetyBufferCents,
     totalUserWalletsCents,
     pendingWithdrawalsCents,
+    earmarkedStoreReservesCents,
     totalLiabilitiesCents,
     maxAffordableCardCents: headroomCents,
     solvencyRatio:
@@ -653,8 +760,10 @@ export function computeStoreSolvencyMetrics(store: StoreData, storeId: string) {
       pendingWithdrawalsCents: 0,
       unredeemedVaultLiabilityCents: 0,
       pendingFulfillmentCents: 0,
+      pendingMerchantPayoutsCents: 0,
       totalLiabilitiesCents: 0,
       maxAffordableCardCents: 0,
+      merchantPayoutCapacityCents: 0,
       targetMaxEvCents: 78,
       solvencyRatio: 0,
       isSolvent: false,
@@ -678,8 +787,23 @@ export function computeStoreSolvencyMetrics(store: StoreData, storeId: string) {
     .filter((s) => s.status === 'label_generated' || s.status === 'tcgp_ordered')
     .reduce((sum, s) => sum + s.tcgpWholesaleCostCents + s.postageCostCents, 0);
 
+  const pendingMerchantPayoutsCents = store.merchantPayouts
+    .filter((p) => p.storeId === storeId && (p.status === 'pending' || p.status === 'processing'))
+    .reduce((sum, p) => sum + p.amountCents, 0);
+
+  const earmarkedStoreReservesCents = isPlatformBacked
+    ? store.stores
+        .filter((s) => s.id !== FLAGSHIP_STORE_ID)
+        .reduce((sum, s) => sum + Math.max(0, s.liquidity.treasuryReserveCents), 0)
+    : 0;
+
   const totalLiabilitiesCents =
-    totalUserWalletsCents + pendingWithdrawalsCents + unredeemedVaultLiabilityCents + pendingFulfillmentCents;
+    totalUserWalletsCents +
+    pendingWithdrawalsCents +
+    unredeemedVaultLiabilityCents +
+    pendingFulfillmentCents +
+    pendingMerchantPayoutsCents +
+    earmarkedStoreReservesCents;
   const cashHeadroomCents = Math.max(
     0,
     liquidity.treasuryReserveCents - totalLiabilitiesCents - liquidity.safetyBufferCents
@@ -690,9 +814,27 @@ export function computeStoreSolvencyMetrics(store: StoreData, storeId: string) {
       liquidity.totalPayoutsCents -
       liquidity.totalFulfillmentSpendCents -
       unredeemedVaultLiabilityCents -
+      pendingMerchantPayoutsCents -
       liquidity.safetyBufferCents
   );
   const maxAffordableCardCents = Math.min(cashHeadroomCents, ripSurplusCents);
+  // Total merchant surplus payable right now (inclusive of already queued/processing payouts).
+  const merchantCashCapacityCents = Math.max(
+    0,
+    liquidity.treasuryReserveCents - (totalLiabilitiesCents - pendingMerchantPayoutsCents) - liquidity.safetyBufferCents
+  );
+  const merchantSurplusCapacityCents = Math.max(
+    0,
+    liquidity.totalRevenueCents -
+      liquidity.totalPayoutsCents -
+      liquidity.totalFulfillmentSpendCents -
+      unredeemedVaultLiabilityCents -
+      liquidity.safetyBufferCents
+  );
+  const merchantPayoutCapacityCents = Math.max(
+    0,
+    Math.min(merchantCashCapacityCents, merchantSurplusCapacityCents)
+  );
   const solvencyRatio =
     totalLiabilitiesCents > 0
       ? Number((liquidity.treasuryReserveCents / totalLiabilitiesCents).toFixed(2))
@@ -705,8 +847,11 @@ export function computeStoreSolvencyMetrics(store: StoreData, storeId: string) {
     pendingWithdrawalsCents,
     unredeemedVaultLiabilityCents,
     pendingFulfillmentCents,
+    pendingMerchantPayoutsCents,
+    earmarkedStoreReservesCents,
     totalLiabilitiesCents,
     maxAffordableCardCents,
+    merchantPayoutCapacityCents,
     targetMaxEvCents: liquidity.targetMaxEvCents,
     solvencyRatio,
     isSolvent: maxAffordableCardCents >= 200,
@@ -721,7 +866,10 @@ export function computeSetSolvencyMetrics(store: StoreData, groupId: number, sto
     (s) => s.card.groupId === groupId && s.storeId === targetStoreId
   );
 
-  const collectedRevenueCents = setPulls.reduce((sum, p) => sum + p.packCostCents, 0);
+  const collectedRevenueCents = setPulls.reduce(
+    (sum, p) => sum + p.packCostCents + (p.claimedAt ? p.claimPriceCents ?? 0 : 0),
+    0
+  );
   const buybackPaidCents = setPulls
     .filter((p) => p.status === 'sold_back')
     .reduce((sum, p) => sum + p.card.marketPriceCents, 0);
@@ -752,7 +900,7 @@ export function computeSetSolvencyMetrics(store: StoreData, groupId: number, sto
     unredeemedVaultCents,
     netAvailableForSetCents,
     effectiveMaxPayoutCents,
-    totalRips: setPulls.length,
+    totalRips: setPulls.filter((p) => (p.pullKind || 'paid') === 'paid').length,
   };
 }
 
@@ -769,6 +917,7 @@ export function sanitizeUserForClient(user: User) {
     kycDocumentLast4: user.kycDocumentLast4,
     kycNotes: user.kycNotes,
     shippingAddress: user.shippingAddress,
+    clawbackDebtCents: user.clawbackDebtCents || 0,
     stripeConnectAccountId: user.stripeConnectAccountId,
     connectPayoutsEnabled: user.connectPayoutsEnabled,
     createdAt: user.createdAt,

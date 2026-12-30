@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Wallet,
 } from 'lucide-react';
-import { formatUsd } from '../lib/api';
+import { apiRequest, formatUsd } from '../lib/api';
 import type {
   PullRecord,
   ShipmentOrder,
@@ -29,9 +29,15 @@ interface VaultAndShipmentsProps {
   resolvingAction: boolean;
   onOpenAuth: (tab?: 'auth' | 'kyc') => void;
   onOpenDeposit: () => void;
-  onWithdraw: (amountCents: number, destinationLabel: string) => Promise<void>;
+  onWithdraw: (
+    amountCents: number,
+    destinationLabel: string
+  ) => Promise<{ withdrawal: WithdrawalRequest; pending?: boolean } | void>;
+  onRefreshProfile?: () => Promise<void>;
   onSellPull: (pullId: string) => void;
   onShipPull: (pullId: string) => void;
+  onClaimFreePlayWallet: (pullId: string) => void;
+  onClaimFreePlayStripe: (pull: PullRecord) => void;
   onSaveAddress: (address: ShippingAddress) => Promise<void>;
   onInspectLabel: (shipment: ShipmentOrder) => void;
   testCreditsEnabled?: boolean;
@@ -57,8 +63,11 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
   onOpenAuth,
   onOpenDeposit,
   onWithdraw,
+  onRefreshProfile,
   onSellPull,
   onShipPull,
+  onClaimFreePlayWallet,
+  onClaimFreePlayStripe,
   onSaveAddress,
   onInspectLabel,
   testCreditsEnabled,
@@ -66,10 +75,12 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
 }) => {
   const [vaultFilter, setVaultFilter] = useState<'active' | 'sold' | 'all'>('active');
   const [withdrawAmountDollars, setWithdrawAmountDollars] = useState('5.00');
-  const [destinationLabel, setDestinationLabel] = useState('Instant Debit Card •••• 4242');
+  const [destinationLabel, setDestinationLabel] = useState('Stripe Connect Payout Account');
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
   const [withdrawing, setWithdrawing] = useState(false);
+  const [connectLoading, setConnectLoading] = useState(false);
+  const [connectNotice, setConnectNotice] = useState<string | null>(null);
 
   const [editingAddress, setEditingAddress] = useState(false);
   const [addressDraft, setAddressDraft] = useState<ShippingAddress>(
@@ -87,7 +98,8 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
 
   const filteredPulls = useMemo(() => {
     return pulls.filter((p) => {
-      if (vaultFilter === 'active') return p.status === 'pulled' || p.status === 'vaulted';
+      if (vaultFilter === 'active')
+        return p.status === 'pulled' || p.status === 'vaulted' || p.status === 'unclaimed';
       if (vaultFilter === 'sold') return p.status === 'sold_back';
       return true;
     });
@@ -135,17 +147,60 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
       setWithdrawError('Complete identity verification (KYC) before withdrawing funds.');
       return;
     }
+    if ((user.clawbackDebtCents || 0) > 0) {
+      setWithdrawError(
+        `You have an outstanding refund/dispute balance of ${formatUsd(user.clawbackDebtCents || 0)}. Future deposits repay this balance automatically.`
+      );
+      return;
+    }
 
     setWithdrawing(true);
     try {
-      await onWithdraw(amountCents, destinationLabel);
-      setWithdrawSuccess(
-        `Stripe payout of ${formatUsd(amountCents)} initiated to ${destinationLabel}.`
-      );
+      const result = await onWithdraw(amountCents, destinationLabel);
+      if (result && (result.pending || result.withdrawal.status === 'processing')) {
+        setWithdrawSuccess(
+          `Withdrawal of ${formatUsd(amountCents)} is processing. Your wallet has been debited and Stripe transfer confirmation is pending — status updates automatically.`
+        );
+      } else {
+        setWithdrawSuccess(
+          `Stripe transfer of ${formatUsd(amountCents)} sent to your Connect recipient balance.`
+        );
+      }
+      await onRefreshProfile?.();
     } catch (err) {
       setWithdrawError((err as Error).message);
     } finally {
       setWithdrawing(false);
+    }
+  };
+
+  const handleConnectOnboarding = async () => {
+    setConnectLoading(true);
+    setConnectNotice(null);
+    setWithdrawError(null);
+    try {
+      const res = await apiRequest<{
+        accountId: string;
+        onboardingUrl: string | null;
+        payoutsEnabled: boolean;
+      }>('/api/stripe/connect', {
+        method: 'POST',
+        body: JSON.stringify({ returnView: 'vault', preferRole: 'collector' }),
+      });
+      if (res.onboardingUrl) {
+        window.location.assign(res.onboardingUrl);
+        return;
+      }
+      await onRefreshProfile?.();
+      setConnectNotice(
+        res.payoutsEnabled
+          ? 'Stripe Connect recipient transfers are active.'
+          : 'Stripe Connect account linked. Finish Stripe-hosted onboarding to activate transfers.'
+      );
+    } catch (err) {
+      setWithdrawError((err as Error).message);
+    } finally {
+      setConnectLoading(false);
     }
   };
 
@@ -382,6 +437,63 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
             </p>
           </div>
 
+          {(user.clawbackDebtCents || 0) > 0 && (
+            <div className="p-3.5 rounded-lg bg-rose-950/50 border border-rose-700/60 text-xs text-rose-200 leading-relaxed space-y-1">
+              <p className="font-semibold">Outstanding refund/dispute balance: {formatUsd(user.clawbackDebtCents || 0)}</p>
+              <p>
+                Wallet rips and cash withdrawals are paused until this balance is repaid. New wallet deposits automatically repay it first.
+              </p>
+            </div>
+          )}
+
+          <div className="p-4 bg-[#090C12] border border-slate-800 rounded-lg space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-slate-100">Stripe Connect Payouts</p>
+                <p className="text-[11px] text-slate-400">
+                  {user.connectPayoutsEnabled
+                    ? 'Recipient transfers active — verified by Stripe.'
+                    : user.stripeConnectAccountId
+                      ? 'Onboarding incomplete — finish Stripe-hosted verification to receive transfers.'
+                      : 'Connect a Stripe recipient account to withdraw cash buybacks.'}
+                </p>
+              </div>
+              <span
+                className={`text-[11px] font-mono px-2 py-0.5 rounded ${
+                  user.connectPayoutsEnabled
+                    ? 'bg-emerald-950/60 text-emerald-300'
+                    : 'bg-amber-950/60 text-amber-300'
+                }`}
+              >
+                {user.connectPayoutsEnabled ? 'ACTIVE' : 'SETUP NEEDED'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={connectLoading}
+                onClick={handleConnectOnboarding}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-medium disabled:opacity-50"
+              >
+                {connectLoading
+                  ? 'Opening Stripe...'
+                  : user.connectPayoutsEnabled
+                    ? 'Manage / Re-check Stripe'
+                    : 'Set up Stripe Payouts'}
+              </button>
+              {onRefreshProfile && (
+                <button
+                  type="button"
+                  onClick={() => onRefreshProfile()}
+                  className="px-3 py-1.5 rounded-lg border border-slate-800 text-slate-400 hover:text-slate-200 text-xs"
+                >
+                  Refresh status
+                </button>
+              )}
+            </div>
+            {connectNotice && <p className="text-[11px] text-emerald-300">{connectNotice}</p>}
+          </div>
+
           <div className="p-4 bg-[#090C12] border border-slate-800 rounded-lg flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               {user.kycStatus === 'verified' ? (
@@ -456,7 +568,7 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
                 Withdraw Funds via Stripe
               </h3>
               <p className="text-xs text-slate-400">
-                Enforces a strict $5.00 minimum withdrawal threshold per payout.
+                $5.00 minimum per payout, paid via Stripe Connect transfer to your recipient balance (requires verified KYC and active Stripe onboarding).
               </p>
             </div>
             <ArrowDownLeft className="w-5 h-5 text-emerald-400" />
@@ -516,22 +628,42 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
             {withdrawals.length === 0 ? (
               <p className="text-xs text-slate-500">No withdrawals initiated yet.</p>
             ) : (
-              <div className="space-y-2 max-h-32 overflow-y-auto">
+              <div className="space-y-2 max-h-40 overflow-y-auto">
                 {withdrawals.map((w) => (
                   <div
                     key={w.id}
-                    className="flex items-center justify-between text-xs py-1.5 border-b border-slate-800/60 last:border-0"
+                    className="text-xs py-1.5 border-b border-slate-800/60 last:border-0 space-y-0.5"
                   >
-                    <div>
-                      <span className="font-medium text-slate-200">{w.destinationLabel}</span>
-                      <span className="text-slate-500 font-mono ml-2">{w.stripeTransferId}</span>
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="font-medium text-slate-200">{w.destinationLabel}</span>
+                        {w.stripeTransferId && (
+                          <span className="text-slate-500 font-mono ml-2">{w.stripeTransferId}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={
+                            w.status === 'completed'
+                              ? 'text-emerald-400'
+                              : w.status === 'failed'
+                                ? 'text-rose-400'
+                                : 'text-amber-300'
+                          }
+                        >
+                          {w.status}
+                        </span>
+                        <span className="font-mono font-semibold text-slate-100">
+                          {formatUsd(w.amountCents)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-emerald-400">{w.status}</span>
-                      <span className="font-mono font-semibold text-slate-100">
-                        {formatUsd(w.amountCents)}
-                      </span>
-                    </div>
+                    {w.status === 'failed' && w.failureReason && (
+                      <p className="text-[11px] text-rose-300/90">Refunded to wallet: {w.failureReason}</p>
+                    )}
+                    {w.status === 'processing' && (
+                      <p className="text-[11px] text-amber-300/80">Awaiting Stripe transfer confirmation.</p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -577,64 +709,127 @@ export const VaultAndShipments: React.FC<VaultAndShipmentsProps> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {filteredPulls.map((pull) => (
-              <div
-                key={pull.id}
-                className="bg-[#111622] border border-slate-800 rounded-xl p-4 flex flex-col items-center space-y-4"
-              >
-                <HoloCard card={pull.card} flipped={true} size="compact" />
-
-                <div className="w-full space-y-2">
-                  <div>
-                    <p className="font-semibold text-sm text-slate-100 truncate">
-                      {pull.card.name}
-                    </p>
-                    <p className="text-xs text-slate-400 truncate">
-                      {pull.setName} · {pull.card.rarityLabel}
-                    </p>
+            {filteredPulls.map((pull) => {
+              const isFreePlayPull =
+                pull.pullKind === 'free_play' || pull.paymentSource === 'free_play';
+              const claimCents = pull.claimPriceCents ?? pull.card.marketPriceCents;
+              const claimable = isFreePlayPull && pull.status === 'unclaimed';
+              const owned = pull.status === 'pulled' || pull.status === 'vaulted';
+              return (
+                <div
+                  key={pull.id}
+                  className={`bg-[#111622] border rounded-xl p-4 flex flex-col items-center space-y-4 ${
+                    claimable ? 'border-amber-500/40' : 'border-slate-800'
+                  }`}
+                >
+                  <div className="relative w-full flex justify-center">
+                    <HoloCard card={pull.card} flipped={true} size="compact" />
+                    {isFreePlayPull && (
+                      <span className="absolute top-0 left-0 px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-semibold tracking-wide">
+                        Free Play
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800/80">
-                    <span className="text-slate-400">Market Value</span>
-                    <span className="font-mono font-semibold text-emerald-400">
-                      {formatUsd(pull.card.marketPriceCents)}
-                    </span>
-                  </div>
+                  <div className="w-full space-y-2">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-100 truncate">
+                        {pull.card.name}
+                      </p>
+                      <p className="text-xs text-slate-400 truncate">
+                        {pull.setName} · {pull.card.rarityLabel}
+                      </p>
+                    </div>
 
-                  {pull.status === 'pulled' || pull.status === 'vaulted' ? (
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={resolvingAction}
-                        onClick={() => onSellPull(pull.id)}
-                        className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
-                      >
-                        Sell {formatUsd(pull.card.marketPriceCents)}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={resolvingAction}
-                        onClick={() => onShipPull(pull.id)}
-                        className="py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
-                      >
-                        <Package className="w-3.5 h-3.5" />
-                        Ship
-                      </button>
+                    <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800/80">
+                      <span className="text-slate-400">
+                        {claimable ? 'Claim Price (Market)' : 'Market Value'}
+                      </span>
+                      <span className="font-mono font-semibold text-emerald-400">
+                        {formatUsd(claimable ? claimCents : pull.card.marketPriceCents)}
+                      </span>
                     </div>
-                  ) : (
-                    <div className="text-center py-1.5 text-xs font-medium text-slate-400 bg-[#090C12] rounded-lg border border-slate-800">
-                      {pull.status === 'sold_back'
-                        ? 'Credited to Balance'
-                        : pull.status === 'shipping_requested'
-                          ? 'Label Generated'
-                          : pull.status === 'shipped'
-                            ? 'In Transit'
-                            : 'Delivered'}
-                    </div>
-                  )}
+
+                    {claimable ? (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              resolvingAction || user.balanceCents < claimCents
+                            }
+                            onClick={() => onClaimFreePlayWallet(pull.id)}
+                            className="py-2 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+                          >
+                            Wallet {formatUsd(claimCents)}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingAction || claimCents < 50}
+                            onClick={() => onClaimFreePlayStripe(pull)}
+                            className="py-2 px-2 rounded-lg bg-slate-100 hover:bg-white disabled:opacity-40 text-slate-950 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                          >
+                            {claimCents < 50 ? 'Min $0.50' : 'Stripe'}
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-center text-amber-300/90">
+                          Unclaimed Free Play · Not owned until claimed
+                        </p>
+                      </div>
+                    ) : owned ? (
+                      isFreePlayPull ? (
+                        <div className="space-y-1.5 pt-1">
+                          <button
+                            type="button"
+                            disabled={resolvingAction}
+                            onClick={() => onShipPull(pull.id)}
+                            className="w-full py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+                          >
+                            <Package className="w-3.5 h-3.5" />
+                            Ship Claimed Card
+                          </button>
+                          <p className="text-[10px] text-center text-slate-500">
+                            Claimed Free Play · No buyback
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={resolvingAction}
+                            onClick={() => onSellPull(pull.id)}
+                            className="py-2 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium transition-colors whitespace-nowrap"
+                          >
+                            Sell {formatUsd(pull.card.marketPriceCents)}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingAction}
+                            onClick={() => onShipPull(pull.id)}
+                            className="py-2 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-medium transition-colors flex items-center justify-center gap-1 whitespace-nowrap"
+                          >
+                            <Package className="w-3.5 h-3.5" />
+                            Ship
+                          </button>
+                        </div>
+                      )
+                    ) : (
+                      <div className="text-center py-1.5 text-xs font-medium text-slate-400 bg-[#090C12] rounded-lg border border-slate-800">
+                        {pull.status === 'sold_back'
+                          ? 'Credited to Balance'
+                          : pull.status === 'shipping_requested'
+                            ? 'Label Generated'
+                            : pull.status === 'shipped'
+                              ? 'In Transit'
+                              : pull.status === 'revoked'
+                                ? 'Revoked (Refunded / Disputed)'
+                                : 'Delivered'}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

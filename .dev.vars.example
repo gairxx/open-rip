@@ -1,13 +1,33 @@
-# Local development secrets for `npm run dev` (cf / Vite Cloudflare plugin).
-# Copy to .dev.vars (gitignored). Never commit real secrets.
-DEV_MODE=true
-SESSION_SECRET=replace-with-at-least-32-random-characters
-APP_URL=http://localhost:5173
+# Local development variables for `npm run dev` (@cloudflare/vite-plugin reads .dev.vars).
+# Copy to .dev.vars and `chmod 600 .dev.vars`. NEVER commit real secret values.
 
-# Optional integrations. Leave blank for local preview flows.
+# Core runtime
+DEV_MODE=true
+APP_URL=http://localhost:5173
+SESSION_SECRET=replace-with-at-least-32-random-characters
 ADMIN_PASSCODE=
+
+# Platform Stripe account (all rips, reserves, SaaS subscriptions, and Connect payouts run here).
+# BYOK per-store secret keys are retired. Use TEST / sandbox keys (sk_test_... or sandbox rk_test_...).
 STRIPE_SECRET_KEY=
+STRIPE_PUBLISHABLE_KEY=
 STRIPE_WEBHOOK_SECRET=
+# Optional signing secret for a separate thin v2 Event Destination (`ed_...`); falls back to STRIPE_WEBHOOK_SECRET.
+STRIPE_V2_WEBHOOK_SECRET=
+
+# Pre-created recurring SaaS Prices on the platform account (monthly USD).
+# Each Price has tax_code=txcd_10103001 and tax_behavior=exclusive.
+STRIPE_PRICE_STARTER=
+STRIPE_PRICE_GROWTH=
+STRIPE_PRICE_SCALE=
+
+# Product ID for one-off deposits / rips / reserve top-ups (used for metadata/grouping).
+STRIPE_DEPOSIT_PRODUCT_ID=
+
+# Stripe Billing Customer Portal configuration ID (bpc_...) created on Accounts v2.
+STRIPE_PORTAL_CONFIGURATION_ID=
+
+# Optional external integrations
 TCGPLAYER_PUBLIC_KEY=
 TCGPLAYER_PRIVATE_KEY=
 SHIPPO_API_KEY=

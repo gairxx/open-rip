@@ -6,7 +6,14 @@ export interface Env {
   SESSION_SECRET: string;
   ADMIN_PASSCODE?: string;
   STRIPE_SECRET_KEY?: string;
+  STRIPE_PUBLISHABLE_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_V2_WEBHOOK_SECRET?: string;
+  STRIPE_PRICE_STARTER?: string;
+  STRIPE_PRICE_GROWTH?: string;
+  STRIPE_PRICE_SCALE?: string;
+  STRIPE_DEPOSIT_PRODUCT_ID?: string;
+  STRIPE_PORTAL_CONFIGURATION_ID?: string;
   TCGPLAYER_PUBLIC_KEY?: string;
   TCGPLAYER_PRIVATE_KEY?: string;
   SHIPPO_API_KEY?: string;
@@ -19,7 +26,12 @@ export interface AppConfig {
   sessionSecret: string;
   adminPasscode: string;
   stripeSecretKey: string;
+  stripePublishableKey: string;
   stripeWebhookSecret: string;
+  stripeWebhookSecretV2: string;
+  stripePrices: { starter: string; growth: string; scale: string };
+  stripeDepositProductId: string;
+  stripePortalConfigurationId: string;
   shippoApiKey: string;
   tcgp: { publicKey?: string; privateKey?: string };
   stripeMode: 'live' | 'test' | 'preview';
@@ -65,7 +77,17 @@ export function getConfig(env: Env, request: Request): AppConfig {
     sessionSecret: secret,
     adminPasscode: env.ADMIN_PASSCODE?.trim() || '',
     stripeSecretKey: stripeKey,
+    stripePublishableKey: env.STRIPE_PUBLISHABLE_KEY?.trim() || '',
     stripeWebhookSecret: env.STRIPE_WEBHOOK_SECRET?.trim() || '',
+    stripeWebhookSecretV2:
+      env.STRIPE_V2_WEBHOOK_SECRET?.trim() || env.STRIPE_WEBHOOK_SECRET?.trim() || '',
+    stripePrices: {
+      starter: env.STRIPE_PRICE_STARTER?.trim() || '',
+      growth: env.STRIPE_PRICE_GROWTH?.trim() || '',
+      scale: env.STRIPE_PRICE_SCALE?.trim() || '',
+    },
+    stripeDepositProductId: env.STRIPE_DEPOSIT_PRODUCT_ID?.trim() || '',
+    stripePortalConfigurationId: env.STRIPE_PORTAL_CONFIGURATION_ID?.trim() || '',
     shippoApiKey: env.SHIPPO_API_KEY?.trim() || '',
     tcgp: {
       publicKey: env.TCGPLAYER_PUBLIC_KEY?.trim() || undefined,
