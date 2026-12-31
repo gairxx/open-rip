@@ -21,8 +21,18 @@ interface PlatformLandingProps {
   onOpenStorefront: (slug: string) => void;
 }
 
+type PackTier = 'vault_core' | 'anime_chase' | 'mythic';
+
+interface OddsProfile {
+  evRange: string;
+  topHit: string;
+  buybackRate: string;
+  floor: string;
+}
+
 interface BrandSkin {
   id: string;
+  tier: PackTier;
   brand: string;
   tagline: string;
   category: string;
@@ -35,53 +45,76 @@ interface BrandSkin {
   accent: string;
   foil: string;
   categories: string[];
+  odds: OddsProfile;
 }
+
+const TIER_META: Record<PackTier, { label: string; note: string; badge: string }> = {
+  vault_core: { label: 'Vault / Core', note: 'Everyday entry floor', badge: 'CORE TIER' },
+  anime_chase: { label: 'Anime / Chase', note: 'High-demand chase ceiling', badge: 'CHASE TIER' },
+  mythic: { label: 'Mythic', note: 'Premium grail ceiling', badge: 'MYTHIC TIER' },
+};
+
+const CATEGORY_FILTERS = [
+  'All',
+  'Pokémon TCG',
+  'Anime / One Piece',
+  'Retro Slabs',
+  'Soccer / Event Drops',
+  'Basketball',
+  'Football',
+] as const;
 
 const BRAND_SKINS: BrandSkin[] = [
   {
-    id: 'royal-hoops',
-    brand: 'ROYAL HOOPS',
-    tagline: 'THE GOLD STANDARD',
-    category: 'SPORTS / LIMITED SERIES',
-    packName: 'ROYAL HOOPS',
-    packStyle: 'HIGH PACK',
-    price: '$25.00',
-    minPull: '$8.00',
-    maxPull: '$250+',
-    ripLabel: 'RIP FOR $25',
-    accent: '#eab308',
-    foil: 'linear-gradient(145deg, #14110b 0%, #3b2f13 35%, #b58b22 52%, #1a150c 70%, #0b0906 100%)',
-    categories: ['Basketball', 'Football', 'Baseball'],
-  },
-  {
-    id: 'neon-pulls',
-    brand: 'NEON PULLS',
-    tagline: 'CHASE SOMETHING RARE',
-    category: 'MONSTERS / LIMITED SERIES',
-    packName: 'NEON MYSTERY',
-    packStyle: 'NORMAL PACK',
-    price: '$5.00',
-    minPull: '$1.00',
-    maxPull: '$100+',
-    ripLabel: 'RIP FOR $5',
-    accent: '#22d3ee',
-    foil: 'linear-gradient(145deg, #07141b 0%, #0e4f63 36%, #ec4899 54%, #164e63 72%, #060d15 100%)',
-    categories: ['Monsters', 'Anime', 'Sports'],
-  },
-  {
-    id: 'vault-sports',
+    id: 'vault-core',
+    tier: 'vault_core',
     brand: 'VAULT SPORTS',
     tagline: 'UNLOCK YOUR NEXT GREAT PULL',
-    category: 'FOOTBALL / LIMITED SERIES',
+    category: 'VAULT / CORE • EVERYDAY RIPS',
     packName: 'SUNDAY VAULT',
-    packStyle: 'MAX PACK',
+    packStyle: 'CORE PACK',
     price: '$10.00',
     minPull: '$2.00',
     maxPull: '$150+',
     ripLabel: 'RIP FOR $10',
     accent: '#a855f7',
     foil: 'linear-gradient(145deg, #120b1c 0%, #4c1d95 35%, #e9d5ff 52%, #581c87 70%, #0b0712 100%)',
-    categories: ['Football', 'Baseball', 'Basketball'],
+    categories: ['Pokémon TCG', 'Basketball', 'Football'],
+    odds: { evRange: '$7.80 – $9.40', topHit: '$150+ slab / chase', buybackRate: '90% instant credit', floor: '$2.00 floor' },
+  },
+  {
+    id: 'anime-chase',
+    tier: 'anime_chase',
+    brand: 'NEON PULLS',
+    tagline: 'CHASE SOMETHING RARE',
+    category: 'ANIME / CHASE • ROTATING DEMAND',
+    packName: 'NEON MYSTERY',
+    packStyle: 'CHASE PACK',
+    price: '$25.00',
+    minPull: '$8.00',
+    maxPull: '$500+',
+    ripLabel: 'RIP FOR $25',
+    accent: '#22d3ee',
+    foil: 'linear-gradient(145deg, #07141b 0%, #0e4f63 36%, #ec4899 54%, #164e63 72%, #060d15 100%)',
+    categories: ['Anime / One Piece', 'Pokémon TCG', 'Soccer / Event Drops'],
+    odds: { evRange: '$19.50 – $23.75', topHit: '$500+ manga / alt art', buybackRate: '88% instant credit', floor: '$8.00 floor' },
+  },
+  {
+    id: 'mythic-grail',
+    tier: 'mythic',
+    brand: 'ROYAL HOOPS',
+    tagline: 'THE GOLD STANDARD',
+    category: 'MYTHIC • PREMIUM GRAIL CEILING',
+    packName: 'ROYAL HOOPS',
+    packStyle: 'MYTHIC PACK',
+    price: '$50.00',
+    minPull: '$20.00',
+    maxPull: '$1,500+',
+    ripLabel: 'RIP FOR $50',
+    accent: '#eab308',
+    foil: 'linear-gradient(145deg, #14110b 0%, #3b2f13 35%, #f5d36a 52%, #1a150c 70%, #0b0906 100%)',
+    categories: ['Retro Slabs', 'Basketball', 'Soccer / Event Drops'],
+    odds: { evRange: '$39.00 – $47.00', topHit: '$1,500+ grail / PSA slab', buybackRate: '85% instant credit', floor: '$20.00 floor' },
   },
 ];
 
@@ -163,13 +196,6 @@ const CAPABILITIES = [
   },
 ];
 
-const PACK_PALETTES = [
-  { name: 'ROYAL HOOPS', colors: 'BLACK / GOLD', foil: 'linear-gradient(150deg,#0b0906,#3d2f10 38%,#e2b93b 52%,#251d0c 70%,#070604)' },
-  { name: 'NEON MYSTERY', colors: 'CYAN / HOT PINK', foil: 'linear-gradient(150deg,#06131c,#0e7490 36%,#f472b6 54%,#155e75 72%,#050d15)' },
-  { name: 'BLITZ', colors: 'RED / CHROME', foil: 'linear-gradient(150deg,#1a0608,#991b1b 36%,#e5e7eb 52%,#7f1d1d 72%,#0c0405)' },
-  { name: 'ICE ELITE', colors: 'ICE BLUE / SILVER', foil: 'linear-gradient(150deg,#07111c,#0369a1 36%,#e0f2fe 52%,#1e40af 72%,#050b14)' },
-  { name: 'COSMIC', colors: 'PURPLE / HOLOGRAPHIC', foil: 'linear-gradient(150deg,#0d0818,#7e22ce 36%,#f0abfc 52%,#6b21a8 72%,#080512)' },
-];
 
 const STEPS = [
   { n: '01', title: 'Sign up', body: 'Create your merchant account and pick a plan that matches your control needs.' },
@@ -239,7 +265,16 @@ function DisplayHeading({
   );
 }
 
-function PhoneMockup({ skin, compact = false }: { skin: BrandSkin; compact?: boolean }) {
+function PhoneMockup({
+  skin,
+  compact = false,
+  showOdds = false,
+}: {
+  skin: BrandSkin;
+  compact?: boolean;
+  showOdds?: boolean;
+}) {
+  const tier = TIER_META[skin.tier];
   return (
     <div
       className={`wl-device rounded-[2.4rem] overflow-hidden mx-auto ${
@@ -278,11 +313,12 @@ function PhoneMockup({ skin, compact = false }: { skin: BrandSkin; compact?: boo
         </div>
 
         {/* category chips */}
-        <div className="flex gap-1.5 px-4 py-2.5 overflow-hidden">
-          {skin.categories.map((cat) => (
+        <div className="flex gap-1.5 px-4 py-2.5 overflow-x-auto no-scrollbar">
+          {skin.categories.map((cat, i) => (
             <span
               key={cat}
-              className="text-[8px] font-semibold px-2 py-1 rounded-full border border-white/10 text-white/70 whitespace-nowrap"
+              className="text-[8px] font-semibold px-2 py-1 rounded-full border whitespace-nowrap"
+              style={i === 0 ? { color: skin.accent, borderColor: `${skin.accent}55`, backgroundColor: `${skin.accent}14` } : { borderColor: 'rgba(255,255,255,0.1)', color: 'rgba(255,255,255,0.7)' }}
             >
               {cat}
             </span>
@@ -291,9 +327,15 @@ function PhoneMockup({ skin, compact = false }: { skin: BrandSkin; compact?: boo
 
         {/* pack stage */}
         <div className="px-4 pb-3">
-          <p className="text-[7px] font-semibold tracking-[0.16em] uppercase text-white/45">
-            {skin.category}
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[7px] font-semibold tracking-[0.16em] uppercase text-white/45">
+              {skin.category}
+            </p>
+            <span className="text-[6px] font-bold tracking-[0.12em] uppercase px-1.5 py-0.5 rounded border"
+              style={{ color: skin.accent, borderColor: `${skin.accent}55`, backgroundColor: `${skin.accent}12` }}>
+              {tier.badge}
+            </span>
+          </div>
           <div className="relative mt-2 flex items-center justify-center py-4">
             <div
               aria-hidden="true"
@@ -347,6 +389,29 @@ function PhoneMockup({ skin, compact = false }: { skin: BrandSkin; compact?: boo
               {skin.ripLabel}
             </button>
           </div>
+
+          {showOdds && (
+            <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.03] p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <p className="text-[7px] font-bold uppercase tracking-[0.14em] text-white/55">Provably fair odds · pool-backed</p>
+                <span className="text-[7px] font-mono text-emerald-300">{skin.odds.buybackRate}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 text-[7px]">
+                <div className="rounded bg-black/25 px-1.5 py-1">
+                  <p className="text-white/40 uppercase">EV range</p>
+                  <p className="text-white font-semibold mt-0.5">{skin.odds.evRange}</p>
+                </div>
+                <div className="rounded bg-black/25 px-1.5 py-1">
+                  <p className="text-white/40 uppercase">Floor</p>
+                  <p className="text-white font-semibold mt-0.5">{skin.odds.floor}</p>
+                </div>
+                <div className="rounded bg-black/25 px-1.5 py-1">
+                  <p className="text-white/40 uppercase">Top hit</p>
+                  <p className="font-semibold mt-0.5" style={{ color: skin.accent }}>{skin.odds.topHit}</p>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* bottom nav */}
@@ -472,22 +537,41 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
             </div>
 
             <div className="lg:col-span-5 space-y-5">
-              <PhoneMockup skin={activeSkin} />
-              <div className="flex items-center justify-center gap-2">
-                {BRAND_SKINS.map((skin) => (
-                  <button
-                    key={skin.id}
-                    type="button"
-                    onClick={() => setHeroBrand(skin.id)}
-                    className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wide border transition-colors ${
-                      heroBrand === skin.id
-                        ? 'bg-violet-500/25 border-violet-400 text-white'
-                        : 'border-white/10 bg-white/5 text-white/50 hover:text-white'
+              <div className="flex items-center justify-center gap-2 flex-wrap">
+                {CATEGORY_FILTERS.map((cat) => (
+                  <span
+                    key={cat}
+                    className={`px-2.5 py-1 rounded-full text-[9px] font-bold uppercase tracking-wide border ${
+                      cat === 'All' || activeSkin.categories.includes(cat)
+                        ? 'border-violet-400/40 bg-violet-500/10 text-violet-200'
+                        : 'border-white/10 bg-white/[0.03] text-white/35'
                     }`}
                   >
-                    {skin.brand}
-                  </button>
+                    {cat}
+                  </span>
                 ))}
+              </div>
+              <PhoneMockup skin={activeSkin} showOdds />
+              <div className="text-center space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-[0.18em]" style={{ color: activeSkin.accent }}>
+                  {TIER_META[activeSkin.tier].label} · {TIER_META[activeSkin.tier].note}
+                </p>
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  {BRAND_SKINS.map((skin) => (
+                    <button
+                      key={skin.id}
+                      type="button"
+                      onClick={() => setHeroBrand(skin.id)}
+                      className={`px-3 py-1.5 rounded-full text-[10px] font-bold uppercase tracking-wide border transition-colors ${
+                        heroBrand === skin.id
+                          ? 'bg-violet-500/25 border-violet-400 text-white'
+                          : 'border-white/10 bg-white/5 text-white/50 hover:text-white'
+                      }`}
+                    >
+                      {TIER_META[skin.tier].label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -523,15 +607,21 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-8 items-start">
               {BRAND_SKINS.map((skin) => (
                 <div key={skin.id} className="space-y-4">
-                  <PhoneMockup skin={skin} compact />
-                  <p className="text-center font-display font-bold text-xs tracking-[0.2em] text-white/70 uppercase">
-                    {skin.brand}
-                  </p>
+                  <PhoneMockup skin={skin} compact showOdds />
+                  <div className="text-center space-y-1.5">
+                    <p className="font-display font-bold text-xs tracking-[0.2em] text-white/70 uppercase">
+                      {skin.brand}
+                    </p>
+                    <p className="text-[11px] font-semibold" style={{ color: skin.accent }}>
+                      {TIER_META[skin.tier].label} · {skin.price} pack · {skin.minPull}–{skin.maxPull}
+                    </p>
+                    <p className="text-[11px] text-white/45">EV {skin.odds.evRange} · {skin.odds.buybackRate}</p>
+                  </div>
                 </div>
               ))}
             </div>
             <p className="text-center text-sm text-white/45">
-              Fictional brands. Real possibilities. Every experience built on the same engine.
+              Fictional brands. Real possibilities. Every experience built on the same engine — with distinct price anchors and hit ceilings per tier.
             </p>
           </div>
         </section>
@@ -557,12 +647,14 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {stores.slice(0, 4).map((store) => (
+                {stores.slice(0, 4).map((store, idx) => {
+                  const demo = BRAND_SKINS[idx % BRAND_SKINS.length];
+                  return (
                   <button
                     key={store.id}
                     type="button"
                     onClick={() => onOpenStorefront(store.slug)}
-                    className="wl-surface rounded-xl p-5 text-left flex flex-col justify-between gap-5 hover:border-violet-400/50 transition-colors group"
+                    className="wl-surface rounded-xl p-5 text-left flex flex-col justify-between gap-4 hover:border-violet-400/50 transition-colors group"
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -573,17 +665,34 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
                           /s/{store.slug}
                         </p>
                       </div>
-                      <span className="w-3 h-3 rounded-full bg-emerald-400 shrink-0 shadow-[0_0_12px_rgba(52,211,153,.8)]" />
+                      <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,.8)]" />
+                        Live
+                      </span>
                     </div>
                     <p className="text-xs text-white/55 line-clamp-2">{store.tagline}</p>
+                    <div className="rounded-lg border border-white/10 bg-white/[0.03] p-3 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] text-white/45 uppercase tracking-wide">
+                        <span>Provably fair odds</span>
+                        <span className="text-emerald-300 normal-case tracking-normal">Pool-backed</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-white/60">EV range</span>
+                        <span className="font-mono text-white/85">{demo.odds.evRange}</span>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-white/60">Top hit / Buyback</span>
+                        <span className="font-mono text-white/85">{demo.odds.buybackRate}</span>
+                      </div>
+                    </div>
                     <div className="flex items-center justify-between text-[11px] font-semibold text-white/70 pt-2 border-t border-white/10">
-                      <span>{formatUsd(store.packPriceCents)} / pack</span>
+                      <span>{formatUsd(store.packPriceCents)} / pack · Floor visible</span>
                       <span className="text-violet-300 group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-1">
-                        Visit <ArrowUpRight className="w-3 h-3" />
+                        View odds <ArrowUpRight className="w-3 h-3" />
                       </span>
                     </div>
                   </button>
-                ))}
+                );})}
               </div>
             </div>
           </section>
@@ -738,38 +847,127 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
           </div>
         </section>
 
+        {/* RIP-TO-EXIT LOOP + THEME PRESETS */}
+        <section className="py-20 sm:py-28 border-y border-white/10 bg-white/[0.015]">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 grid grid-cols-1 lg:grid-cols-12 gap-10 items-start">
+            <div className="lg:col-span-6 space-y-6">
+              <Eyebrow>The rip-to-exit loop</Eyebrow>
+              <DisplayHeading>
+                RIP. REVEAL.
+                <br />
+                <span className="wl-violet-text">DECIDE FAST.</span>
+              </DisplayHeading>
+              <p className="text-base text-white/60 leading-relaxed">
+                After every reveal, collectors get a clear split action: vault/ship the physical slab
+                or take instant buyback credit. Fees and spread are visible up front so velocity stays
+                high without confusing first-time buyers.
+              </p>
+              <div className="wl-surface rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/45">Post-rip decision</p>
+                    <p className="font-display font-bold text-white mt-1">Charizard ex · PSA-ready pull</p>
+                  </div>
+                  <span className="font-mono text-sm text-white/80">$184.00 MV</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-violet-400/35 bg-violet-500/10 p-4 space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-violet-200">Vault / Ship Slab</p>
+                    <p className="text-sm text-white font-semibold">Keep the grail</p>
+                    <p className="text-[11px] text-white/55 leading-relaxed">Hold in vault or request insured shipping. Fulfillment + label shown before confirm.</p>
+                    <p className="text-[11px] font-mono text-white/60">Ship fee: $4.95 · No spread</p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/10 p-4 space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-200">Instant Buyback Credit</p>
+                    <p className="text-sm text-white font-semibold">Rip again now</p>
+                    <p className="text-[11px] text-white/55 leading-relaxed">Convert to wallet credit instantly. Transparent spread keeps reserves solvent.</p>
+                    <p className="text-[11px] font-mono text-emerald-200">You receive: $165.60 (10% spread)</p>
+                  </div>
+                </div>
+                <p className="text-[11px] text-white/40">Operator-set buyback spread and shipping fees are shown before the collector confirms.</p>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 space-y-6">
+              <Eyebrow>White-label theme presets</Eyebrow>
+              <DisplayHeading>
+                YOUR TOKENS.
+                <br />
+                <span className="wl-chrome-text">LIVE PREVIEW.</span>
+              </DisplayHeading>
+              <p className="text-base text-white/60 leading-relaxed">
+                Expose brand tokens on day one: accent foil, grading badge style, and currency/credit
+                label. Operators see exactly how their storefront will feel before launch.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {BRAND_SKINS.map((skin) => (
+                  <div key={skin.id} className="wl-surface rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-display font-bold text-xs uppercase tracking-wide text-white">{skin.brand}</p>
+                      <span className="text-[9px] font-bold px-2 py-1 rounded-full border" style={{ color: skin.accent, borderColor: `${skin.accent}55`, backgroundColor: `${skin.accent}12` }}>
+                        {skin.tier === 'mythic' ? 'PSA 10 SLAB' : skin.tier === 'anime_chase' ? 'CGC / TAG' : 'RAW / VAULT'}
+                      </span>
+                    </div>
+                    <div className="h-16 rounded-lg border border-white/15" style={{ background: skin.foil }} />
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-white/45">Accent foil</span>
+                      <span className="font-mono" style={{ color: skin.accent }}>{skin.accent.toUpperCase()}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-white/45">Credit label</span>
+                      <span className="font-mono text-white/80">{skin.tier === 'mythic' ? 'Grail Credits' : skin.tier === 'anime_chase' ? 'Pull Credits' : 'Vault Credits'}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-white/45">Currency / locale</span>
+                      <span className="font-mono text-white/80">USD · $</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* PACK PALETTES */}
         <section className="py-20 sm:py-28 border-y border-white/10 bg-white/[0.015]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-12">
             <div className="max-w-2xl space-y-4">
               <Eyebrow>A signature in every wrapper</Eyebrow>
               <DisplayHeading>
-                PACKS BUILT AROUND
+                TIERED FOIL PACKS.
                 <br />
-                <span className="wl-chrome-text">YOUR BRAND.</span>
+                <span className="wl-chrome-text">CLEAR PRICE ANCHORS.</span>
               </DisplayHeading>
               <p className="text-base text-white/60">
-                From a $1 entry pack to a $50 premium experience, your packs can be designed around
-                your brand and business model.
+                Distinct visual tiers signal entry floor and hit ceiling before a click — from Vault/Core
+                to Anime/Chase to Mythic grails.
               </p>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-              {PACK_PALETTES.map((p) => (
-                <div key={p.name} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+              {BRAND_SKINS.map((skin) => (
+                <div key={skin.id} className="space-y-3">
                   <div
-                    className="wl-device-pack h-56 rounded-xl border border-white/20 flex items-center justify-center relative overflow-hidden"
-                    style={{ background: p.foil }}
+                    className="wl-device-pack h-64 rounded-xl border border-white/20 flex flex-col items-center justify-between py-6 px-4 relative overflow-hidden"
+                    style={{ background: skin.foil }}
                   >
                     <div className="absolute inset-x-0 top-0 h-4 border-b border-white/25 bg-white/10" />
-                    <p className="font-display font-black text-xs uppercase tracking-wider text-white text-center px-3 drop-shadow">
-                      {p.name}
+                    <span className="text-[9px] font-bold tracking-[0.16em] uppercase px-2 py-1 rounded-full border border-white/25 bg-black/20 text-white/90">
+                      {TIER_META[skin.tier].badge}
+                    </span>
+                    <p className="font-display font-black text-sm uppercase tracking-wider text-white text-center px-3 drop-shadow">
+                      {skin.packName}
                     </p>
+                    <div className="text-center space-y-1">
+                      <p className="font-display font-black text-2xl text-white">{skin.price}</p>
+                      <p className="text-[10px] tracking-wider text-white/75 uppercase">Floor {skin.minPull} · Ceiling {skin.maxPull}</p>
+                    </div>
                   </div>
-                  <div>
-                    <p className="font-display font-bold text-xs text-white">{p.name}</p>
-                    <p className="text-[10px] tracking-wider text-white/45 uppercase mt-0.5">
-                      {p.colors}
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-display font-bold text-xs text-white">{TIER_META[skin.tier].label}</p>
+                      <p className="text-[10px] tracking-wider text-white/45 uppercase mt-0.5">{TIER_META[skin.tier].note}</p>
+                    </div>
+                    <p className="text-[10px] font-mono text-white/55">EV {skin.odds.evRange}</p>
                   </div>
                 </div>
               ))}
