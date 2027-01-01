@@ -129,7 +129,7 @@ function redactStoreInPayload<T>(payload: T): T {
 
 merchantRoutes.get('/api/merchant/stores', async (c) => {
   const auth = await requireMerchant(c);
-  const isAdmin = auth.role === 'admin';
+  const isAdmin = false; // platform admins must use /api/admin/*
   const payload = await readStore(c.env.DB, (store) => {
     const owned = store.stores.filter((s) => isAdmin || s.ownerId === auth.sub);
     const summaries = owned.map((s) => ({
@@ -187,7 +187,7 @@ merchantRoutes.post('/api/merchant/subscription-checkout', async (c) => {
   if (!user) throw new AppError(404, 'Merchant account not found.', 'USER_NOT_FOUND');
   if (body.storeId) {
     if (!pre.targetStore) throw new AppError(404, 'Storefront not found.', 'NOT_FOUND');
-    if (pre.targetStore.ownerId !== auth.sub && auth.role !== 'admin') {
+    if (pre.targetStore.ownerId !== auth.sub) {
       throw new AppError(403, 'Not authorized to bill this storefront.', 'FORBIDDEN');
     }
   }
@@ -242,9 +242,10 @@ merchantRoutes.post('/api/merchant/subscription-checkout', async (c) => {
   return c.json({ ...checkout, plan });
 });
 
-function assertStoreOwner(c: AppContext, store: RipStore, auth: { sub: string; role: string }) {
-  if (store.ownerId !== auth.sub && auth.role !== 'admin') {
-    throw new AppError(403, 'Not authorized to manage this storefront.', 'FORBIDDEN');
+function assertStoreOwner(_c: AppContext, store: RipStore, auth: { sub: string; role: string }) {
+  // Default-deny tenant boundary. 404 prevents cross-tenant resource enumeration.
+  if (auth.role !== 'merchant' || store.ownerId !== auth.sub) {
+    throw new AppError(404, 'Storefront not found.', 'NOT_FOUND');
   }
 }
 
@@ -424,7 +425,7 @@ merchantRoutes.post('/api/merchant/stores', async (c) => {
         ? store.stores.find((s) => s.checkoutSessionId === checkoutSessionId)
         : undefined);
     if (existing) {
-      if (existing.ownerId !== auth.sub && auth.role !== 'admin') {
+      if (existing.ownerId !== auth.sub) {
         throw new AppError(403, 'This subscription is already attached to another account.', 'SUBSCRIPTION_ALREADY_ATTACHED');
       }
       return {
@@ -443,7 +444,7 @@ merchantRoutes.post('/api/merchant/stores', async (c) => {
     const ownedCount = store.stores.filter((s) => s.ownerId === auth.sub).length;
     const hasScalePlan = store.stores.some((s) => s.ownerId === auth.sub && s.planTier === 'scale');
     const maxAllowed = plan.id === 'scale' || hasScalePlan ? SAAS_PLANS.scale.maxStores : 1;
-    if (ownedCount >= maxAllowed && auth.role !== 'admin') {
+    if (ownedCount >= maxAllowed) {
       throw new AppError(403, 'Upgrade to Scale ($399/mo) to launch up to 5 storefronts.', 'PLAN_STORE_LIMIT');
     }
 
@@ -587,10 +588,79 @@ merchantRoutes.get('/api/merchant/stores/:storeId/overview', async (c) => {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, 50);
     const owner = store.users.find((u) => u.id === ripStore.ownerId);
-    const customerIds = new Set(storePulls.map((p) => p.userId));
+    // Tenant isolation: only customers with activity in THIS store are visible.
+    const customerIds = new Set<string>();
+    for (const p of storePulls) customerIds.add(p.userId);
+    for (const sh of storeShipments) customerIds.add(sh.userId);
+    const activeFulfillmentUserIds = new Set(
+      storeShipments
+        .filter((sh) => sh.status !== 'delivered')
+        .map((sh) => sh.userId)
+    );
     const customers = store.users
-      .filter((u) => customerIds.has(u.id) || u.kycStatus === 'pending')
-      .map(sanitizeUserForClient);
+      .filter((u) => customerIds.has(u.id))
+      .map((u) => {
+        const base = sanitizeUserForClient(u);
+        // Minimize PII: mask email, never expose cross-store identifiers/secrets.
+        const [local = '', domain = ''] = (base.email || '').split('@');
+        const maskedEmail = domain
+          ? `${local.slice(0, 1)}***@${domain}`
+          : '***';
+        return {
+          id: base.id,
+          displayName: base.displayName,
+          emailMasked: maskedEmail,
+          role: base.role,
+          kycStatus: base.kycStatus,
+          kycSubmittedAt: base.kycSubmittedAt,
+          // Only expose shipping address when there is an active fulfillment request for THIS store.
+          shippingAddress: activeFulfillmentUserIds.has(u.id) ? base.shippingAddress : undefined,
+          createdAt: base.createdAt,
+        };
+      });
+
+    const recentPulls = storePulls.slice(0, 25).map((p) => ({
+      id: p.id,
+      storeId: p.storeId,
+      userId: p.userId,
+      groupId: p.groupId,
+      setName: p.setName,
+      card: p.card,
+      packCostCents: p.packCostCents,
+      paymentSource: p.paymentSource,
+      pullKind: p.pullKind,
+      claimPriceCents: p.claimPriceCents,
+      claimedAt: p.claimedAt,
+      status: p.status,
+      maxAffordableAtPullCents: p.maxAffordableAtPullCents,
+      expectedValueAtPullCents: p.expectedValueAtPullCents,
+      fairOddsProbability: p.fairOddsProbability,
+      createdAt: p.createdAt,
+      resolvedAt: p.resolvedAt,
+      shipmentId: p.shipmentId,
+      // Never expose buyer email in merchant pull list payloads.
+    }));
+
+    const shipments = storeShipments.map((sh) => ({
+      id: sh.id,
+      storeId: sh.storeId,
+      pullId: sh.pullId,
+      userId: sh.userId,
+      card: sh.card,
+      // Shipping address is required for fulfillment; this is store-scoped only.
+      shippingAddress: sh.shippingAddress,
+      tcgpOrderId: sh.tcgpOrderId,
+      tcgpStockVerified: sh.tcgpStockVerified,
+      tcgpWholesaleCostCents: sh.tcgpWholesaleCostCents,
+      carrier: sh.carrier,
+      trackingNumber: sh.trackingNumber,
+      labelId: sh.labelId,
+      weightOz: sh.weightOz,
+      postageCostCents: sh.postageCostCents,
+      status: sh.status,
+      createdAt: sh.createdAt,
+      updatedAt: sh.updatedAt,
+    }));
 
     return {
       store: redactStoreSecrets(ripStore),
@@ -599,7 +669,8 @@ merchantRoutes.get('/api/merchant/stores/:storeId/overview', async (c) => {
       setFinancials,
       merchantPayouts,
       payoutAccount: {
-        connectAccountId: owner?.stripeConnectAccountId || '',
+        // Do not expose raw Connect account ID to browser; only booleans/status.
+        hasConnectAccount: Boolean(owner?.stripeConnectAccountId),
         payoutsEnabled: Boolean(owner?.connectPayoutsEnabled),
         kycStatus: owner?.kycStatus || 'unverified',
       },
@@ -608,11 +679,11 @@ merchantRoutes.get('/api/merchant/stores/:storeId/overview', async (c) => {
         totalGrossSalesCents: ripStore.monthlyHistory.reduce((acc, m) => acc + m.grossSalesCents, 0),
         totalNetProfitCents: ripStore.monthlyHistory.reduce((acc, m) => acc + m.netProfitCents, 0),
         activeShipments: storeShipments.filter((sh) => sh.status !== 'delivered').length,
-        pendingKycCount: customers.filter((u) => u.kycStatus === 'pending').length,
+        customerCount: customers.length,
       },
       monthlyHistory: ripStore.monthlyHistory,
-      recentPulls: storePulls.slice(0, 25),
-      shipments: storeShipments,
+      recentPulls,
+      shipments,
       customers,
       invoices: storeInvoices,
       allSets: sets,
@@ -932,10 +1003,10 @@ merchantRoutes.post('/api/merchant/payouts/flush', async (c) => {
   const storeIds = await readStore(c.env.DB, (store) => {
     if (body?.storeId) {
       const s = store.stores.find((st) => st.id === body.storeId);
-      if (s && (s.ownerId === auth.sub || auth.role === 'admin')) return [s.id];
+      if (s && s.ownerId === auth.sub) return [s.id];
       return [];
     }
-    return store.stores.filter((s) => auth.role === 'admin' || s.ownerId === auth.sub).map((s) => s.id);
+    return store.stores.filter((s) => s.ownerId === auth.sub).map((s) => s.id);
   });
   const result = await flushMerchantPayouts(c.env.DB, c.get('config'), {
     storeIds,
@@ -973,7 +1044,8 @@ merchantRoutes.post('/api/merchant/stores/:storeId/shipments/:shipmentId', async
     }
     return found;
   });
-  return c.json({ shipment });
+  const { userEmail: _email, ...safe } = shipment as any;
+  return c.json({ shipment: safe });
 });
 
 // Preserve legacy PATCH alias for shipment status updates used by MerchantStudio.
@@ -1000,7 +1072,8 @@ merchantRoutes.patch('/api/merchant/stores/:storeId/shipments/:shipmentId', asyn
     }
     return found;
   });
-  return c.json({ shipment });
+  const { userEmail: _email, ...safe } = shipment as any;
+  return c.json({ shipment: safe });
 });
 
 merchantRoutes.post('/api/merchant/stores/:storeId/kyc/:userId', async (c) => {
@@ -1012,12 +1085,23 @@ merchantRoutes.post('/api/merchant/stores/:storeId/kyc/:userId', async (c) => {
     const ripStore = store.stores.find((s) => s.id === storeId);
     if (!ripStore) throw new AppError(404, 'Storefront not found.', 'NOT_FOUND');
     assertStoreOwner(c, ripStore, auth);
+    // IDOR/tenant guard: merchant may only act on users who have activity in THIS store.
+    const hasRelationship = store.pulls.some((p) => p.storeId === storeId && p.userId === userId)
+      || store.shipments.some((sh) => sh.storeId === storeId && sh.userId === userId);
+    if (!hasRelationship) throw new AppError(404, 'Customer not found.', 'USER_NOT_FOUND');
     const found = store.users.find((u) => u.id === userId);
     if (!found) throw new AppError(404, 'Customer not found.', 'USER_NOT_FOUND');
     found.kycStatus = body.decision;
     found.kycNotes =
       body.decision === 'verified' ? `Verified by ${ripStore.name}` : `Rejected by ${ripStore.name}`;
-    return sanitizeUserForClient(found);
+    // Return only minimal, store-safe fields.
+    return {
+      id: found.id,
+      displayName: found.displayName,
+      kycStatus: found.kycStatus,
+      kycSubmittedAt: found.kycSubmittedAt,
+      createdAt: found.createdAt,
+    };
   });
   return c.json({ user });
 });
@@ -1231,7 +1315,7 @@ merchantRoutes.post('/api/merchant/stores/:storeId/plan', async (c) => {
           userId: auth.sub,
           storeId,
         },
-        { storeId, requireOwner: auth.role === 'admin' ? undefined : auth.sub }
+        { storeId, requireOwner: auth.sub }
       );
       return c.json(redactStoreInPayload(result));
     } catch (err) {
@@ -1255,7 +1339,7 @@ merchantRoutes.post('/api/merchant/stores/:storeId/plan', async (c) => {
     const result = await applySubscriptionToStore(
       c.env.DB,
       { ...verified, storeId },
-      { storeId, requireOwner: auth.role === 'admin' ? undefined : current.ownerId }
+      { storeId, requireOwner: current.ownerId }
     );
     return c.json(redactStoreInPayload(result));
   } catch (err) {

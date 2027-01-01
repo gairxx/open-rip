@@ -396,7 +396,8 @@ export interface MerchantStoreOverview {
   setFinancials: SetSolvencySummary[];
   merchantPayouts?: MerchantPayout[];
   payoutAccount?: {
-    connectAccountId: string;
+    hasConnectAccount?: boolean;
+    connectAccountId?: string; // legacy, not returned by hardened API
     payoutsEnabled: boolean;
     kycStatus: KycStatus;
   };
@@ -405,12 +406,23 @@ export interface MerchantStoreOverview {
     totalGrossSalesCents: number;
     totalNetProfitCents: number;
     activeShipments: number;
-    pendingKycCount: number;
+    pendingKycCount?: number;
+    customerCount?: number;
   };
   monthlyHistory: MonthlyMetric[];
   recentPulls: PullRecord[];
   shipments: ShipmentOrder[];
-  customers: UserProfile[];
+  customers: Array<{
+    id: string;
+    displayName: string;
+    emailMasked?: string;
+    email?: string; // legacy
+    role?: UserRole;
+    kycStatus: KycStatus;
+    kycSubmittedAt?: string;
+    shippingAddress?: ShippingAddress;
+    createdAt: string;
+  }>;
   invoices: SubscriptionInvoice[];
   allSets: PokemonSet[];
 }

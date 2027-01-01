@@ -10,15 +10,21 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { formatUsd } from '../lib/api';
-import type { PlanTier, PublicStoreSummary, SaaSPlanConfig } from '../types/app';
+import type { PlanTier, PublicStoreSummary, SaaSPlanConfig, UserProfile } from '../types/app';
+import { HomeDemo } from './HomeDemo';
 
 interface PlatformLandingProps {
   plans: SaaSPlanConfig[];
   stores: PublicStoreSummary[];
   merchantSignedIn: boolean;
+  demoUser: UserProfile | null;
   onStartStore: (planTier?: PlanTier) => void;
   onOpenStudio: () => void;
   onOpenStorefront: (slug: string) => void;
+  onOneClickSignIn: () => Promise<void>;
+  onOpenAuth: () => void;
+  onBanner: (type: 'error' | 'info', message: string) => void;
+  onUserUpdate: (user: UserProfile) => void;
 }
 
 type PackTier = 'vault_core' | 'anime_chase' | 'mythic';
@@ -441,9 +447,14 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
   plans,
   stores,
   merchantSignedIn,
+  demoUser,
   onStartStore,
   onOpenStudio,
   onOpenStorefront,
+  onOneClickSignIn,
+  onOpenAuth,
+  onBanner,
+  onUserUpdate,
 }) => {
   const [heroBrand, setHeroBrand] = useState(BRAND_SKINS[0].id);
   const activeSkin = BRAND_SKINS.find((s) => s.id === heroBrand) || BRAND_SKINS[0];
@@ -588,6 +599,14 @@ export const PlatformLanding: React.FC<PlatformLandingProps> = ({
             ))}
           </div>
         </div>
+
+        <HomeDemo
+          user={demoUser}
+          onOneClickSignIn={onOneClickSignIn}
+          onOpenAuth={onOpenAuth}
+          onBanner={onBanner}
+          onUserUpdate={onUserUpdate}
+        />
 
         {/* INFINITE IDENTITIES */}
         <section id="identities" className="py-20 sm:py-28">

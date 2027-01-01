@@ -222,7 +222,7 @@ collectorRoutes.post('/api/stripe/checkout', async (c) => {
       throw new AppError(404, 'Free Play pull not found.', 'PULL_NOT_FOUND');
     }
     if (pull.userId !== auth.sub) {
-      throw new AppError(403, 'Not authorized for this pull.', 'FORBIDDEN');
+      throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
     }
     if (!isUnclaimedFreePlayPull(pull)) {
       throw new AppError(
@@ -235,7 +235,7 @@ collectorRoutes.post('/api/stripe/checkout', async (c) => {
 
   if (body.purpose === 'store_reserve') {
     if (lookup.targetStore.ownerId !== auth.sub && auth.role !== 'admin') {
-      throw new AppError(403, 'You can only fund reserves for storefronts you own.', 'FORBIDDEN');
+      throw new AppError(404, 'Storefront not found.', 'NOT_FOUND');
     }
     if (lookup.targetStore.planTier === 'free') {
       throw new AppError(
@@ -516,6 +516,7 @@ collectorRoutes.post('/api/rip', async (c) => {
       }
       const { card, evaluation, cardProbability } = drawn;
       const nowIso = new Date().toISOString();
+      const claimPriceCents = Math.round(card.marketPriceCents * 1.25);
       const pull: PullRecord = {
         id: `pull_${randomId('')}`,
         storeId: ripStore.id,
@@ -527,7 +528,7 @@ collectorRoutes.post('/api/rip', async (c) => {
         packCostCents: 0,
         paymentSource: 'free_play',
         pullKind: 'free_play',
-        claimPriceCents: card.marketPriceCents,
+        claimPriceCents,
         status: 'unclaimed',
         maxAffordableAtPullCents: evaluation.maxPoolPriceCents,
         expectedValueAtPullCents: evaluation.expectedValueCents,
@@ -786,7 +787,7 @@ collectorRoutes.post('/api/pulls/:id/sell', async (c) => {
   const result = await mutateStore(c.env.DB, (store) => {
     const pull = store.pulls.find((p) => p.id === pullId);
     if (!pull) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
-    if (pull.userId !== auth.sub) throw new AppError(403, 'Not authorized for this pull.', 'FORBIDDEN');
+    if (pull.userId !== auth.sub) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
     if ((pull.pullKind || 'paid') === 'free_play' || pull.paymentSource === 'free_play') {
       throw new AppError(
         409,
@@ -870,7 +871,7 @@ collectorRoutes.post('/api/pulls/:id/vault', async (c) => {
     const pull = await mutateStore(c.env.DB, (store) => {
       const found = store.pulls.find((p) => p.id === pullId);
       if (!found) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
-      if (found.userId !== auth.sub) throw new AppError(403, 'Not authorized for this pull.', 'FORBIDDEN');
+      if (found.userId !== auth.sub) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
       if (found.status === 'pulled') found.status = 'vaulted';
       return found;
     });
@@ -884,7 +885,7 @@ collectorRoutes.post('/api/pulls/:id/vault', async (c) => {
     const result = await mutateStore(c.env.DB, (store) => {
       const found = store.pulls.find((p) => p.id === pullId);
       if (!found) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
-      if (found.userId !== auth.sub) throw new AppError(403, 'Not authorized for this pull.', 'FORBIDDEN');
+      if (found.userId !== auth.sub) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
       if (found.status === 'vaulted' && found.pullKind === 'free_play') {
         const u = store.users.find((x) => x.id === auth.sub)!;
         return { pull: structuredClone(found), user: sanitizeUserForClient(u), claimed: true, duplicate: true };
@@ -1040,7 +1041,7 @@ collectorRoutes.post('/api/pulls/:id/ship', async (c) => {
   const precheck = await readStore(c.env.DB, (store) => {
     const pull = store.pulls.find((p) => p.id === pullId);
     if (!pull) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
-    if (pull.userId !== auth.sub) throw new AppError(403, 'Not authorized for this pull.', 'FORBIDDEN');
+    if (pull.userId !== auth.sub) throw new AppError(404, 'Pull not found.', 'PULL_NOT_FOUND');
     if (pull.status !== 'pulled' && pull.status !== 'vaulted') {
       throw new AppError(409, 'This card has already been resolved.', 'INVALID_STATUS');
     }

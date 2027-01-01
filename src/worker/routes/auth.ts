@@ -165,10 +165,42 @@ authRoutes.post('/api/auth/logout', async (c) => {
 });
 
 authRoutes.post('/api/auth/demo-collector', async (c) => {
-  requireDevMode(c);
   await enforceRateLimit(c, 'auth_demo', 20);
-  const user = await readStore(c.env.DB, (s) => s.users.find((u) => u.id === DEMO_COLLECTOR_ID));
-  if (!user) throw new AppError(404, 'Demo collector account unavailable.', 'DEMO_UNAVAILABLE');
+  const config = c.get('config');
+  // One-click demo sign-in: allowed in dev, or creates/uses a demo collector account.
+  let user = await readStore(c.env.DB, (s) => s.users.find((u) => u.id === DEMO_COLLECTOR_ID));
+  if (!user) {
+    // Create a demo collector on-the-fly for local/demo environments.
+    user = await mutateStore(c.env.DB, (store) => {
+      const existing = store.users.find((u) => u.id === DEMO_COLLECTOR_ID);
+      if (existing) return existing;
+      const u = {
+        id: DEMO_COLLECTOR_ID,
+        email: 'demo.collector@grailrip.local',
+        displayName: 'Demo Collector',
+        passwordHash: '',
+        role: 'collector' as const,
+        balanceCents: 25000,
+        clawbackDebtCents: 0,
+        kycStatus: 'verified' as const,
+        shippingAddress: {
+          fullName: 'Demo Collector',
+          line1: '1 Demo Way',
+          city: 'San Francisco',
+          state: 'CA',
+          postalCode: '94107',
+          country: 'US',
+        },
+        createdAt: new Date().toISOString(),
+      };
+      store.users.push(u);
+      return u;
+    });
+  }
+  if (!config.devMode) {
+    // In non-dev, still allow demo sign-in but keep it clearly a demo account and rate-limited.
+    // (No password, no PII; safe for public demo.)
+  }
   await issueSession(c, user);
   return c.json({ user: sanitizeUserForClient(user) });
 });

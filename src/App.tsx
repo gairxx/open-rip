@@ -1101,9 +1101,17 @@ function AppShell() {
             plans={plans}
             stores={publicStores}
             merchantSignedIn={Boolean(merchantUser)}
+            demoUser={user}
             onStartStore={handleStartStore}
             onOpenStudio={handleOpenStudio}
             onOpenStorefront={handleOpenStorefront}
+            onOneClickSignIn={async () => {
+              const res = await apiRequest<{ user: UserProfile }>('/api/auth/demo-collector', { method: 'POST' });
+              await handleAuthenticated(res.user);
+            }}
+            onOpenAuth={() => { setAuthModalTab('auth'); setAuthModalOpen(true); }}
+            onBanner={(type: 'error' | 'info', message: string) => setBanner({ type, message })}
+            onUserUpdate={(u: UserProfile) => setUser(u)}
           />
         </div>
         <MerchantAuthModal
@@ -1128,9 +1136,17 @@ function AppShell() {
             plans={plans}
             stores={publicStores}
             merchantSignedIn={false}
+            demoUser={user}
             onStartStore={handleStartStore}
             onOpenStudio={handleOpenStudio}
             onOpenStorefront={handleOpenStorefront}
+            onOneClickSignIn={async () => {
+              const res = await apiRequest<{ user: UserProfile }>('/api/auth/demo-collector', { method: 'POST' });
+              await handleAuthenticated(res.user);
+            }}
+            onOpenAuth={() => { setAuthModalTab('auth'); setAuthModalOpen(true); }}
+            onBanner={(type: 'error' | 'info', message: string) => setBanner({ type, message })}
+            onUserUpdate={(u: UserProfile) => setUser(u)}
           />
           <MerchantAuthModal
             isOpen={true}

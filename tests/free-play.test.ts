@@ -290,7 +290,7 @@ describe('Free Play $0 rip invariants', () => {
     expect(pull.paymentSource).toBe('free_play');
     expect(pull.packCostCents).toBe(0);
     expect(pull.status).toBe('unclaimed');
-    expect(pull.claimPriceCents).toBe(pull.card.marketPriceCents);
+    expect(pull.claimPriceCents).toBe(Math.round(pull.card.marketPriceCents * 1.25));
     expect(pull.card.marketPriceCents).toBeGreaterThan(0);
     expect(pull.card.inStock).toBe(true);
 
@@ -473,7 +473,8 @@ describe('Free Play Stripe Checkout claims, idempotency, refunds & disputes', ()
       cookie: collector.cookie,
       body: { purpose: 'free_play_claim', pullId: strangerPull.id },
     });
-    expect(otherCheckout.status).toBe(403);
+    // IDOR hardening: do not leak existence of another user's pull.
+    expect(otherCheckout.status).toBe(404);
 
     const pull = await ripFree(collector.cookie, store.slug);
     // Pausing the storefront after the pull must not strand a paid claim (card can still be claimed).
@@ -485,6 +486,7 @@ describe('Free Play Stripe Checkout claims, idempotency, refunds & disputes', ()
       amountCents: 500_000, // malicious client amount ignored
     });
     expect(checkout.amountCents).toBe(pull.claimPriceCents);
+    expect(pull.claimPriceCents).toBe(Math.round(pull.card.marketPriceCents * 1.25));
     const session = fake.state.sessions.get(checkout.sessionId);
     expect(session.amount_total).toBe(pull.claimPriceCents);
     expect(session.metadata.purpose).toBe('free_play_claim');

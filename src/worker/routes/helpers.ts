@@ -4,7 +4,7 @@ import type { RipStore, StoreData } from '../types.ts';
 
 export { getAuth };
 
-/** Accepts either a collector or merchant session cookie (for shared wallet/Connect endpoints). */
+/** Accepts either a collector or merchant session cookie (for shared end-user/wallet endpoints). */
 export async function requireAnyAuth(
   c: AppContext,
   prefer: 'collector' | 'merchant' = 'collector'
@@ -40,14 +40,19 @@ export async function requireAuth(c: AppContext, prefer: 'collector' | 'merchant
   return auth;
 }
 
+/**
+ * Tenant-operator guard (merchant only).
+ * Platform admins are intentionally NOT allowed on merchant tenant routes.
+ */
 export async function requireMerchant(c: AppContext): Promise<AuthContext> {
   const auth = await requireAuth(c, 'merchant');
-  if (auth.role !== 'merchant' && auth.role !== 'admin') {
+  if (auth.role !== 'merchant') {
     throw new AppError(403, 'Merchant operator account required.', 'FORBIDDEN');
   }
   return auth;
 }
 
+/** Platform-admin guard for /api/admin/* only. */
 export async function requireAdmin(c: AppContext): Promise<AuthContext> {
   const auth = await requireAuth(c, 'merchant');
   if (auth.role !== 'admin') {

@@ -6,9 +6,18 @@ import { AppError } from './security.ts';
 import type { PullRecord, StoreData, User } from './types.ts';
 import { touchMonthlyMetric, touchPlatformMonthlyMetric } from './routes/helpers.ts';
 
+export const FREE_PLAY_CLAIM_FEE_PCT = 0.25;
+
 export function freePlayClaimPrice(pull: PullRecord): number {
-  const raw = pull.claimPriceCents ?? pull.card.marketPriceCents;
+  const marketCents = pull.card.marketPriceCents;
+  const raw = pull.claimPriceCents ?? Math.round(marketCents * (1 + FREE_PLAY_CLAIM_FEE_PCT));
   return Math.max(0, Math.round(raw));
+}
+
+export function freePlayClaimFeeCents(pull: Pick<PullRecord, 'card' | 'claimPriceCents'>): number {
+  const market = pull.card.marketPriceCents;
+  const total = pull.claimPriceCents ?? Math.round(market * (1 + FREE_PLAY_CLAIM_FEE_PCT));
+  return Math.max(0, Math.round(total) - market);
 }
 
 export function isUnclaimedFreePlayPull(pull: PullRecord): boolean {

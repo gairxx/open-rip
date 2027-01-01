@@ -938,7 +938,7 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                                 </td>
                                 <td className="py-3 px-4 text-slate-400">{p.setName}</td>
                                 <td className="py-3 px-4 text-slate-400 font-mono">
-                                  {p.userEmail}
+                                  {p.userId.slice(0, 8)}…
                                 </td>
                                 <td className="py-3 px-4 text-slate-300 capitalize">
                                   {p.status.replace('_', ' ')}
@@ -1413,9 +1413,9 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                           ? 'Surplus reserves above buyback/fulfillment liabilities are transferred automatically to your Stripe recipient balance.'
                           : 'Complete Stripe-hosted onboarding and verification so merchant surplus payouts and manual reserve withdrawals can be transferred to your recipient balance.'}
                       </p>
-                      {overview.payoutAccount?.connectAccountId && (
-                        <p className="text-[11px] font-mono text-slate-500">
-                          {overview.payoutAccount.connectAccountId}
+                      {overview.payoutAccount?.hasConnectAccount && (
+                        <p className="text-[11px] text-slate-500">
+                          Stripe recipient account connected.
                         </p>
                       )}
                     </div>
@@ -1657,12 +1657,10 @@ export const MerchantStudio: React.FC<MerchantStudioProps> = ({
                             <tr key={c.id}>
                               <td className="py-3 px-6">
                                 <p className="font-medium text-slate-100">{c.displayName}</p>
-                                <p className="text-slate-500 font-mono">{c.email}</p>
+                                <p className="text-slate-500 font-mono">{c.emailMasked || c.email || '***'}</p>
                               </td>
                               <td className="py-3 px-4 text-slate-400">
-                                {c.kycDocumentType
-                                  ? `${c.kycDocumentType} · ****${c.kycDocumentLast4}`
-                                  : 'Not submitted'}
+                                {c.kycStatus === 'verified' ? 'Verified' : c.kycStatus === 'pending' ? 'Submitted' : 'Not submitted'}
                               </td>
                               <td className="py-3 px-4 capitalize text-slate-300">{c.kycStatus}</td>
                               <td className="py-3 px-6 text-right space-x-2">

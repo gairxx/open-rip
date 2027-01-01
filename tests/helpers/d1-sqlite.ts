@@ -9,6 +9,7 @@ const MIGRATIONS = [
   'migrations/0002_store_branding_and_payments.sql',
   'migrations/0003_stripe_platform_integration.sql',
   'migrations/0004_free_play_pulls.sql',
+  'migrations/0005_tenant_customer_profiles.sql',
 ];
 
 type Row = Record<string, unknown>;
